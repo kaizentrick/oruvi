@@ -2,11 +2,11 @@
 
 ## Añadir y recuperar el widget
 
-Instala Oruvi en Aplicaciones y abre la app al menos una vez. Haz clic secundario en el escritorio, abre **Editar widgets** y busca **Oruvi**. El widget **Música y Standby** tiene tamaños pequeño y mediano. macOS gestiona posición, tamaño, estilo y eliminación. La extensión está en `Oruvi.app/Contents/PlugIns/OruviWidgets.appex`.
+Instala Oruvi en Aplicaciones y abre la app al menos una vez. Haz clic secundario en el escritorio, abre **Editar widgets** y busca **Oruvi**. El widget **Música y Standby** tiene tamaños pequeño, mediano y grande. macOS gestiona posición, tamaño, estilo y eliminación. La extensión está en `Oruvi.app/Contents/PlugIns/OruviWidgets.appex`.
 
 Desde 0.10.0 no existe la tarjeta AppKit de 0.9.0/0.9.1. Se retiraron Mostrar, Mantener al frente y arrastre propio. Añadir o quitar widgets siempre es decisión del usuario desde macOS.
 
-El widget se actualiza automáticamente. Si necesitas restablecer la conexión, abre **Oruvi → Widgets de macOS → Conectar y actualizar widgets**.
+El widget se actualiza automáticamente. Si necesitas restablecer la conexión, abre **Oruvi → Ajustes → Widgets → Actualizar**.
 
 Si macOS pide acceso a datos compartidos, autoriza Oruvi. Ausencia de archivo, caducidad, corrupción y acceso denegado se presentan como estados distintos, no como el mismo mensaje de app cerrada. Ajustes muestra la fecha de la última escritura leída de vuelta correctamente por la app; esto no certifica por sí solo que macOS ya haya mostrado esa instantánea en pantalla.
 
@@ -34,7 +34,7 @@ Los controles esperan una lectura real y una escritura atómica antes de termina
 
 App Group: `group.com.kaizentrick.Oruvi`, declarado en entitlements y plists de ambos targets. Se accede por `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`, sin construir rutas a otros contenedores ni usar excepciones de sandbox.
 
-Una única instantánea JSON contiene los metadatos actuales, una miniatura JPEG de hasta 192 píxeles y 256 KiB, y su paleta. Al detener la reproducción, se reutilizan la última miniatura disponible de Apple Music o Spotify y su paleta. El widget informa que no hay reproducción y oculta el transporte. El archivo tiene un límite de 512 KiB, escritura atómica, permisos privados, exclusión de copias de seguridad y caducidad de una hora. Se mantiene con Oruvi abierta aunque la enumeración de widgets esté vacía. La desconexión descarta la portada retenida, el reposo oculta el contenido y cerrar Oruvi elimina el archivo.
+Una única instantánea JSON contiene los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y 256 KiB, y su paleta. Al detener la reproducción, puedes conservar la última portada de Apple Music o Spotify y su paleta desde Ajustes → Widgets. El widget informa que no hay reproducción y oculta el transporte. El archivo tiene un límite de 512 KiB, escritura atómica, permisos privados, exclusión de copias de seguridad y caducidad de una hora. Se mantiene con Oruvi abierta aunque la enumeración de widgets esté vacía. La desconexión descarta la portada retenida, el reposo oculta el contenido y cerrar Oruvi elimina el archivo.
 
 WidgetKit conserva representaciones bajo control de macOS. Oruvi no promete borrado o sustitución instantáneos de todas las representaciones ya archivadas por el sistema.
 

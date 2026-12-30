@@ -65,7 +65,7 @@ import os
         let imageData = store.read()?.artwork
         check(imageData != nil, "Late artwork is published without changing the track")
         let image = imageData.flatMap { NSImage(data:$0) }
-        check(image != nil && image!.size.width <= 192, "Published cover is decodable and bounded")
+        check(image?.size.width == 384, "Retina cover for the large widget is decodable and bounded")
         check(store.read()?.artworkPalette == Array(repeating: 0x666666, count: 4), "The cover palette is published with late artwork")
         model.palette = Array(repeating: RGB(r: 0.2, g: 0.2, b: 0.2), count: 4)
         try await settle()
@@ -119,6 +119,20 @@ import os
         check(store.read()?.title == "Video B" && store.read()?.playing == false, "Track and pause propagate together")
         check(store.read()?.artwork == nil, "New title never inherits old cover")
         check(store.read()?.artworkPalette == nil, "New title never inherits old cover colors")
+        let pausedAnchor = model.anchor
+        let pausedSession = model.recordingSession
+        let anchorChanged = DispatchSemaphore(value: 0)
+        withObservationTracking { _ = model.anchor } onChange: { anchorChanged.signal() }
+        for _ in 0..<100 {
+            model.apply(["status":"ok", "source":"oruvi.system", "id":"browser-B", "title":"Video B", "artist":"Channel B",
+                         "duration":100, "position":0, "playing":false])
+        }
+        check(model.anchor == pausedAnchor && anchorChanged.wait(timeout: .now()) == .timedOut && model.recordingSession == pausedSession,
+              "One hundred paused polls trigger neither a UI clock update nor a new control session")
+        model.apply(["status":"ok", "source":"oruvi.system", "id":"browser-B", "title":"Video B", "artist":"Channel C",
+                     "duration":100, "position":0, "playing":false])
+        check(model.recordingSession != pausedSession && model.artwork == nil,
+              "The same ID with different metadata revokes the old widget controls")
         model.setSuspended(true, source: .system)
         model.setSuspended(true, source: .display)
         try await settle()
@@ -150,6 +164,7 @@ import os
             try await settle()
             let beforeStop = store.read()
             check(beforeStop?.artwork != nil && beforeStop?.canControl == true, "Active music publishes artwork and controls")
+            check(beforeStop?.album == "Album", "The large widget identifies the actual release")
             model.apply(["status": "stopped"]); model.apply(["status": "stopped"])
             try await settle()
             let idle = store.read()
@@ -157,6 +172,18 @@ import os
             check(idle?.artwork == beforeStop?.artwork && idle?.artworkPalette == beforeStop?.artworkPalette, "Stopped music retains the last cover and palette")
             check(idle.flatMap { WidgetTimelinePolicy.expiry(of: $0, at: Date()) } != nil, "Retained cover expires without the app")
         }
+        controller.appearance = .neutral
+        controller.keepsLastCover = false
+        try await settle()
+        let styled = store.read()
+        check(styled?.state == .idle && styled?.artwork == nil && styled?.artworkPalette == nil && styled?.album == nil,
+              "Turning off retained artwork removes it even from a paused desktop session")
+        check(styled?.backgroundStyle == .neutral && controller.preview().image == nil,
+              "The preview and persisted presentation agree")
+        let restoredStyle = NativeWidgetController(model: model, resolveStore: { store })
+        check(!restoredStyle.keepsLastCover && restoredStyle.appearance == .neutral, "Widget preferences survive relaunch")
+        controller.keepsLastCover = true
+        controller.appearance = .palette
         model.connected = false
         try await settle()
         check(store.read()?.state == .disconnected && store.read()?.canControl == false, "Disconnected widget hides playback controls")
@@ -185,6 +212,34 @@ import os
         try await settle()
         check(interrupted.didStop, "Shutdown overlapped first lookup of the cache container")
         check(store.read() == nil, "Shutdown removes a write even before its result reaches the main actor")
+
+        let rapid = StandbyModel()
+        defer { rapid.shutdown() }
+        rapid.connected = true
+        rapid.apply(["status": "ok", "source": "oruvi.system", "id": "old", "title": "Old media", "playing": true])
+        let switched = DispatchSemaphore(value: 0)
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let fastSkip = NativeWidgetController(model: rapid, resolveStore: {
+            let attempt = attempts.withLock { $0 += 1; return $0 }
+            if attempt == 1 {
+                DispatchQueue.main.async {
+                    for id in ["middle", "last"] {
+                        rapid.apply(["status": "ok", "source": "oruvi.system", "id": id, "title": id, "playing": true])
+                    }
+                    switched.signal()
+                }
+                precondition(switched.wait(timeout: .now() + 3) == .success)
+            } else {
+                precondition(store.read() == nil, "The superseded snapshot must not reach disk")
+            }
+            return store
+        })
+        var publishedIDs: [String] = []
+        fastSkip.startForVerification { if let id = store.read()?.trackID { publishedIDs.append(id) } }
+        try await settle()
+        check(attempts.withLock { $0 } == 2 && store.read()?.trackID == "last" && publishedIDs == ["last"],
+              "Rapid skips during a blocked write reload only the newest track")
+        fastSkip.stop()
 
         let blockedPath = root.appendingPathComponent("not-a-directory")
         try Data([0]).write(to: blockedPath)
@@ -312,6 +367,33 @@ import os
         let lockedSnapshot = NativeWidgetController(model: lockedModel).makeSnapshot()
         check(!lockedModel.needsPlayback && lockedSnapshot.state == .sleeping && !lockedSnapshot.canControl,
               "A widget launched into a locked session starts suspended before receiving notifications")
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let gate = DispatchSemaphore(value: 0)
+        let hintRouter = PlayerRouter(isRunning: { $0 == .music }, readNative: { _ in
+            let number = reads.withLock { $0 += 1; return $0 }
+            if number == 1 { precondition(gate.wait(timeout: .now() + 3) == .success) }
+            return ["status": "ok", "id": "song-\(number)", "title": "Test", "playing": false]
+        })
+        let hints = StandbyModel(playerRouter: hintRouter)
+        defer { hints.shutdown() }
+        hints.notchPlayerPreference = .automatic
+        hints.setNativeWidgetPresence(true)
+        hints.start(initialSuspensions: [])
+        hints.connectMusic()
+        func hintBurst() {
+            for _ in 0..<50 { NotificationCenter.default.post(name: .oruviSystemMediaChanged, object: nil) }
+        }
+        hintBurst()
+        gate.signal()
+        try await settle()
+        check(hints.track.id == "song-2" && reads.withLock { $0 } == 2, "One in-flight follow-up observes the final item")
+        hintBurst()
+        try await settle()
+        check(hints.track.id == "song-3" && reads.withLock { $0 } == 3, "Fifty simultaneous events coalesce into one read")
+        hintBurst()
+        hints.setSuspended(true, source: .locked)
+        try await settle()
+        check(reads.withLock { $0 } == 3, "Lock cancels a pending burst before it can query the player")
         print("PASS: \(count) actual async widget pipeline checks, including bootstrap, enumeration races, cover, pause, sleep and shutdown.")
     }
 }

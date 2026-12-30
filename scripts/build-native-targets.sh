@@ -2,7 +2,7 @@
 set -euo pipefail
 BUILD="${1:?build directory}"; DEPS="${2:?dependencies}"; VERSION="${3:?version}"; NUMBER="${4:?build number}"
 PROJECT="$(python3 scripts/generate-native-project.py "$BUILD" "$DEPS" "$VERSION" "$NUMBER")"
-xcodebuild -project "$PROJECT" -target Oruvi -configuration Release -sdk macosx \
+xcodebuild -project "$PROJECT" -target Oruvi -parallelizeTargets -configuration Release -sdk macosx \
   -jobs 2 SYMROOT="$BUILD/xcode-products" OBJROOT="$BUILD/xcode-intermediates" \
   CODE_SIGNING_ALLOWED=NO build
 NATIVE="$BUILD/xcode-products/Release/Oruvi.app"

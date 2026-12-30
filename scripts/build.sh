@@ -36,7 +36,7 @@ cleanup() {
 trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 printf 'Compilación Oruvi %s: %s\n' "$VERSION" "$BUILD" >&3
 exec > "$BUILD/build.log" 2>&1
-mkdir -p "$BUILD/tmp" "$ROOT/dist"; export TMPDIR="$BUILD/tmp/"
+mkdir -p "$BUILD/tmp"; export TMPDIR="$BUILD/tmp/"
 export ORUVI_BUILD_NUMBER="${ORUVI_BUILD_NUMBER:-$(date +%s)}"
 [[ "$ORUVI_BUILD_NUMBER" =~ ^[0-9]{1,10}$ ]] || { echo 'Número de compilación no válido.'; exit 1; }
 # An explicitly empty repository is for secret-free CI validation, never publication.
@@ -68,22 +68,15 @@ fi
 FRAMEWORKS=(-framework SwiftUI -framework AppKit -framework ScriptingBridge -framework IOKit -framework ImageIO -framework CoreText -framework CoreAudio -framework EventKit -framework Sparkle -framework WidgetKit -framework AppIntents)
 BASE=(-j 1 -disable-bridging-pch -warnings-as-errors -swift-version 5 -parse-as-library -sdk "$SDK" -target arm64-apple-macos26.0 -import-objc-header Sources/MusicBridge.h -F "$DEPS" -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
 printf '\n[1/5] Puente Apple Events\n'
-xcrun clang -fobjc-arc -fmodules -O2 -arch arm64 -isysroot "$SDK" -mmacosx-version-min=26.0 -c Sources/MusicBridge.m -o "$BUILD/MusicBridge.o"
-[[ -s "$BUILD/MusicBridge.o" ]]
-xcrun clang -fobjc-arc -fmodules -O2 -arch arm64 -isysroot "$SDK" -mmacosx-version-min=26.0 -c Sources/SpotifyBridge.m -o "$BUILD/SpotifyBridge.o"
-[[ -s "$BUILD/SpotifyBridge.o" ]]
-xcrun libtool -static -o "$BUILD/libOruviPlayers.a" "$BUILD/MusicBridge.o" "$BUILD/SpotifyBridge.o"
+for bridge in PlayerBridge MusicBridge SpotifyBridge; do
+    xcrun clang -fobjc-arc -fmodules -O2 -arch arm64 -isysroot "$SDK" -mmacosx-version-min=26.0 -c "Sources/$bridge.m" -o "$BUILD/$bridge.o"
+done
+xcrun libtool -static -o "$BUILD/libOruviPlayers.a" "$BUILD/PlayerBridge.o" "$BUILD/MusicBridge.o" "$BUILD/SpotifyBridge.o"
 [[ -s "$BUILD/libOruviPlayers.a" ]]
 prepare_app() {
     local app="$1"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
-    python3 - "$app/Contents/Info.plist" <<'PLIST'
-import pathlib, plistlib, sys
-path = pathlib.Path(sys.argv[1])
-info = plistlib.loads(path.read_bytes()) if path.exists() else {}
-info.update(plistlib.loads(pathlib.Path('Resources/Info.plist').read_bytes()))
-path.write_bytes(plistlib.dumps(info, sort_keys=False))
-PLIST
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" == "$ORUVI_BUILD_NUMBER" ]]
     cp Resources/OruviIcon.icns "$app/Contents/Resources/OruviIcon.icns"
     cp Resources/OruviIcon.json "$app/Contents/Resources/OruviIcon.json"
     cp LICENSE "$app/Contents/Resources/LICENSE.txt"
@@ -93,7 +86,6 @@ PLIST
     cp "$DEPS/MediaRemoteAdapter-LICENSE.txt" "$app/Contents/Resources/MediaRemoteAdapter-LICENSE.txt"
     ditto "$DEPS/MediaRemoteAdapter.framework" "$app/Contents/Frameworks/MediaRemoteAdapter.framework"
     codesign --force "${SIGN_OPTIONS[@]}" --sign "${SIGN_IDENTITY:--}" "$app/Contents/Frameworks/MediaRemoteAdapter.framework"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $ORUVI_BUILD_NUMBER" "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $PUBLIC_KEY" "$app/Contents/Info.plist"
     if [[ -n "$REPOSITORY" ]]; then
         /usr/libexec/PlistBuddy -c "Add :OruviUpdateRepository string $REPOSITORY" "$app/Contents/Info.plist"
@@ -143,7 +135,15 @@ codesign --force "${SIGN_OPTIONS[@]}" --entitlements "$BUILD/HostEntitlements.pl
 codesign --verify --deep --strict --verbose=2 "$APP"
 python3 scripts/verify-native-bundle.py "$APP" >&3
 if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then bash scripts/verify-widget-registration.sh "$APP" >&3; fi
+if [[ "${1:-}" == --app-only ]]; then
+    mkdir -p "$ROOT/dist"
+    [[ ! -e "$ROOT/dist/Oruvi.app" ]] || { echo 'Ya hay una app en dist. Mueve la copia anterior antes de compilar.' >&3; exit 1; }
+    mv "$APP" "$ROOT/dist/Oruvi.app"
+    printf 'App local verificada: %s/dist/Oruvi.app\n' "$ROOT" >&3
+    exit 0
+fi
 printf '\n[4/5] DMG\n'
+mkdir -p "$ROOT/dist"
 ln -s /Applications "$BUILD/stage/Applications"
 cp Resources/Installer.dsstore "$BUILD/stage/.DS_Store"
 NAME="Oruvi-$VERSION-arm64.dmg"

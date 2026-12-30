@@ -50,6 +50,11 @@ final class AmbientRuntime {
         mediaCheck.invalidate()
         model.automaticActivationStatus = automatic ? "Presentación automática" : "Presentación manual"
         model.automaticSession = automatic
+        // A notch-only session needs neither the full-screen view graph nor a
+        // backing store for the clock, lyrics and Metal layer.
+        if !(window.contentView is FirstClickHostingView<StandbyHost>) {
+            window.contentView = FirstClickHostingView(rootView: StandbyHost(model: model))
+        }
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? window.screen ?? NSScreen.main
         if let screen { fitPresentation(to: screen) }
         NSApp.setActivationPolicy(.accessory)
@@ -98,6 +103,7 @@ final class AmbientRuntime {
         model.settingsOpen = false
         model.notch?.resumeDesktop()
         window.orderOut(nil)
+        if window.attachedSheet == nil { window.contentView = nil }
         window.level = .normal
         if let savedPresentation { NSApp.presentationOptions = savedPresentation; self.savedPresentation = nil }
         lastDismissed = ProcessInfo.processInfo.systemUptime

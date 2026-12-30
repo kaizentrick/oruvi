@@ -57,9 +57,8 @@ struct AnimatedMesh: NSViewRepresentable {
         }
 
         private func refreshDrawableSize() {
-            // The moving background is a smooth gradient. Render it at one
-            // pixel per point; the independent SwiftUI foreground stays Retina.
-            let size = CGSize(width: bounds.width.rounded(.up), height: bounds.height.rounded(.up))
+            // Only the low-frequency gradient is scaled. Text and artwork stay Retina.
+            let size = RenderPolicy.meshSize(for: bounds.size)
             guard size.width > 0, size.height > 0, size != drawableSize else { return }
             drawableSize = size
         }

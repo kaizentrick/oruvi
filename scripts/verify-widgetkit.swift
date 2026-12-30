@@ -16,6 +16,20 @@ import Foundation
         snapshot.sourceName = "Automático · Apple Music"
         let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(snapshot))
         check(legacy.artworkPalette == nil && legacy.displaySourceName == "Apple Music", "Old snapshots need no palette and still show only the provider")
+        check(legacy.backgroundStyle == .palette && legacy.album == nil, "Previous widgets retain their default appearance")
+        for style in WidgetAppearance.allCases {
+            var styled = snapshot
+            styled.appearance = style.rawValue
+            styled.album = "Album"
+            let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(styled))
+            check(decoded.backgroundStyle == style && decoded.album == "Album" && !decoded.samePresentation(as: snapshot),
+                  "Album and appearance survive publication with the original schema")
+        }
+        var future = snapshot
+        future.appearance = "future"
+        check(future.backgroundStyle == .palette && future.isValid(at: now), "Unknown styles degrade to the original palette")
+        future.album = String(repeating: "a", count: 4097)
+        check(!future.isValid(at: now), "Large-widget album metadata is bounded")
         snapshot.sourceName = "Apple Music"
         for state in [WidgetPlaybackState.closed, .disconnected, .sleeping, .idle] {
             var value = snapshot; value.state = state

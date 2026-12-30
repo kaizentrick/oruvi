@@ -29,7 +29,7 @@ struct SystemMediaSnapshot: Equatable, Sendable {
     let artwork: Data?
     let prohibitsSkip: Bool
 
-    init?(payload: [String: Any], uptime: Double, epoch: Double) {
+    init?(payload: [String: Any], uptime: Double, epoch: Double, continuingFrom previous: Self? = nil) {
         func text(_ key: String) -> String {
             String((payload[key] as? String ?? "").prefix(4096))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,7 +53,8 @@ struct SystemMediaSnapshot: Equatable, Sendable {
         let timestamp = seconds("timestampEpochMicros")
         // Never extrapolate an unbounded wall-clock delta after clock changes.
         let age = timestamp > 0 ? min(30, max(0, epoch - timestamp)) : 0
-        let position = seconds("elapsedTimeMicros") + (playing ? age * rate : 0)
+        let position = previous.map { $0.position(at: uptime, elapsed: $0.elapsed, sampledAt: $0.sampledAt) }
+            ?? (seconds("elapsedTimeMicros") + (playing ? age * rate : 0))
         elapsed = duration > 0 ? min(duration, position) : position
         sampledAt = uptime
         let unique = text("contentItemIdentifier").isEmpty ? text("uniqueIdentifier") : text("contentItemIdentifier")
@@ -62,10 +63,14 @@ struct SystemMediaSnapshot: Equatable, Sendable {
         let hash = identity.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
         id = "system:" + String(hash, radix: 16)
         prohibitsSkip = (payload["prohibitsSkip"] as? NSNumber)?.boolValue ?? false
-        if let encoded = payload["artworkData"] as? String, encoded.utf8.count <= 11_184_812,
-           let decoded = Data(base64Encoded: encoded), decoded.count <= 8 * 1024 * 1024 {
-            artwork = decoded
-        } else { artwork = nil }
+        artwork = Self.imageBytes(payload["artworkData"])
+    }
+    static func imageBytes(_ value: Any?) -> Data? {
+        let maximum = 8 * 1024 * 1024
+        if let data = value as? Data { return data.count <= maximum ? data : nil }
+        guard let encoded = value as? String, encoded.utf8.count <= ((maximum + 2) / 3) * 4,
+              let decoded = Data(base64Encoded: encoded), decoded.count <= maximum else { return nil }
+        return decoded
     }
     static func validBundleID(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 255 && value.contains(".") &&
@@ -82,6 +87,52 @@ struct SystemMediaSnapshot: Equatable, Sendable {
                 "position": position, "sampleUptime": uptime, "playing": playing, "playbackRate": rate,
                 "systemBundleID": bundleID, "systemProhibitsSkip": prohibitsSkip]
         if let artwork { value["systemArtwork"] = artwork }
+        return value
+    }
+}
+
+/// The adapter sends a full item, then only the properties that changed. Keep
+/// one decoded cover instead of receiving and decoding base64 on every tick.
+struct SystemMediaStream {
+    private var fields: [String: Any] = [:]
+    private var previous: SystemMediaSnapshot?
+    private(set) var hasBaseline = false
+    private static let identityKeys = ["bundleIdentifier", "parentApplicationBundleIdentifier",
+                                       "title", "artist", "album", "uniqueIdentifier", "contentItemIdentifier"]
+    private static let numericKeys = ["playing", "durationMicros", "elapsedTimeMicros",
+                                      "timestampEpochMicros", "playbackRate", "prohibitsSkip"]
+
+    mutating func apply(_ payload: [String: Any], diff: Bool, uptime: Double, epoch: Double) -> SystemMediaSnapshot? {
+        guard !diff || hasBaseline else { return nil }
+        if !diff {
+            fields.removeAll(keepingCapacity: true)
+            previous = nil
+            hasBaseline = true
+        }
+        for key in Self.identityKeys where payload[key] != nil {
+            let value = (payload[key] as? String).map { String($0.prefix(4096)) }
+            if (fields[key] as? String) != value {
+                fields["artworkData"] = nil
+                fields["elapsedTimeMicros"] = nil
+                fields["timestampEpochMicros"] = nil
+                previous = nil
+            }
+            fields[key] = value
+        }
+        for key in Self.numericKeys where payload[key] != nil {
+            fields[key] = payload[key] as? NSNumber
+        }
+        if let artwork = payload["artworkData"] {
+            // A player can announce its cover before announcing play/pause.
+            fields["artworkData"] = SystemMediaSnapshot.imageBytes(artwork)
+        }
+        let hasPosition = payload["elapsedTimeMicros"] != nil || payload["timestampEpochMicros"] != nil
+        if payload["elapsedTimeMicros"] != nil && payload["timestampEpochMicros"] == nil {
+            fields["timestampEpochMicros"] = nil
+        }
+        let value = SystemMediaSnapshot(payload: fields, uptime: uptime, epoch: epoch,
+                                        continuingFrom: hasPosition ? nil : previous)
+        previous = value
         return value
     }
 }
@@ -127,7 +178,7 @@ struct SystemMediaFrames {
             buffer.append(contentsOf: bytes[start..<end])
             if end == bytes.endIndex { break }
             if !buffer.isEmpty { frames.append(buffer) }
-            buffer.removeAll(keepingCapacity: true)
+            buffer = Data()
             start = bytes.index(after: end)
         }
         return frames

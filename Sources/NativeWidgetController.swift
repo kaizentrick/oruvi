@@ -4,6 +4,7 @@ import WidgetKit
 import Observation
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 private enum WidgetPublicationError: Error {
     case containerUnavailable, accessDenied, invalidSnapshot, storageFailure
@@ -11,13 +12,13 @@ private enum WidgetPublicationError: Error {
     var message: String {
         switch self {
         case .containerUnavailable:
-            return "macOS no puso a disposición los datos compartidos de Oruvi. Si solicita acceso, autorízalo y pulsa Conectar y actualizar widgets."
+            return "macOS no puso a disposición los datos compartidos de Oruvi. Si solicita acceso, autorízalo y pulsa Actualizar."
         case .accessDenied:
-            return "macOS denegó el acceso a los datos compartidos. Si solicita acceso, autorízalo y pulsa Conectar y actualizar widgets."
+            return "macOS denegó el acceso a los datos compartidos. Si solicita acceso, autorízalo y pulsa Actualizar."
         case .invalidSnapshot:
-            return "Oruvi no pudo preparar un estado válido para el widget. Cambia de pista o pulsa Conectar y actualizar widgets."
+            return "Oruvi no pudo preparar un estado válido para el widget. Cambia de pista o pulsa Actualizar."
         case .storageFailure:
-            return "Oruvi no pudo guardar o verificar el estado del widget. Pulsa Conectar y actualizar widgets para reintentarlo."
+            return "Oruvi no pudo guardar o verificar el estado del widget. Pulsa Actualizar para reintentarlo."
         }
     }
 }
@@ -84,6 +85,15 @@ private final class WidgetPublicationStorage: @unchecked Sendable {
 @MainActor @Observable
 final class NativeWidgetController {
     static let shared = NativeWidgetController(model: .shared)
+    var appearance: WidgetAppearance {
+        didSet { LumaEnvironment.preferences.set(appearance.rawValue, forKey: "widgetAppearance") }
+    }
+    var keepsLastCover: Bool {
+        didSet {
+            LumaEnvironment.preferences.set(keepsLastCover, forKey: "widgetKeepsLastCover")
+            if !keepsLastCover { lastMusicCover = nil }
+        }
+    }
     private(set) var installedCount = 0
     private(set) var lastPublishedAt: Date?
     private(set) var storageError = ""
@@ -97,10 +107,10 @@ final class NativeWidgetController {
     var connectionSummary: String {
         if !storageError.isEmpty { return "Revisar sincronización" }
         if !sharingVerified { return "Comprobando sincronización…" }
-        return installedCount > 0 ? "\(installedCount) añadidos" : "Añadir al escritorio"
+        if installedCount == 0 { return "Añadir al escritorio" }
+        return installedCount == 1 ? "1 añadido" : "\(installedCount) añadidos"
     }
     private let model: StandbyModel
-    let session = UUID().uuidString
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -110,6 +120,7 @@ final class NativeWidgetController {
     @ObservationIgnored private var policy = WidgetPublicationPolicy()
     @ObservationIgnored private var presence = WidgetPresencePolicy()
     @ObservationIgnored private let storage: WidgetPublicationStorage
+    @ObservationIgnored private let revision = OSAllocatedUnfairLock(initialState: 0)
     @ObservationIgnored private var lastImage: NSImage?
     @ObservationIgnored private var thumbnail: Data?
     @ObservationIgnored private var lastMusicCover: (artwork: Data, palette: [UInt32]?)?
@@ -129,6 +140,9 @@ final class NativeWidgetController {
 
     init(model: StandbyModel, resolveStore: @escaping @Sendable () -> WidgetSnapshotStore = { WidgetSnapshotStore.shared() }) {
         self.model = model
+        let defaults = LumaEnvironment.preferences
+        appearance = defaults.string(forKey: "widgetAppearance").flatMap(WidgetAppearance.init(rawValue:)) ?? .palette
+        keepsLastCover = defaults.object(forKey: "widgetKeepsLastCover") as? Bool ?? true
         storage = WidgetPublicationStorage(resolve: resolveStore)
     }
     func start() {
@@ -165,12 +179,16 @@ final class NativeWidgetController {
     private func trackChanges() {
         guard !stopped else { return }
         withObservationTracking {
+            _ = appearance; _ = keepsLastCover
             _ = model.track; _ = model.artwork; _ = model.playbackIsPlaying
             _ = model.connected; _ = model.sessionSuspended; _ = model.demoMode
             _ = model.isResynchronizing
             _ = model.effectivePlayerPreference; _ = model.playbackSurface; _ = model.activePlayer
             _ = model.systemProhibitsSkip; _ = model.activeSystemBundleID; _ = model.palette
-        } onChange: { [weak self] in
+        } onChange: { [weak self, revision] in
+            // Invalidate work immediately, even if thumbnailing or waiting for
+            // a shared container permission prompt on the background queue.
+            revision.withLock { $0 &+= 1 }
             Task { @MainActor [weak self] in self?.trackChanges() }
         }
         let generation = model.sessionSuspensionGeneration.withLock { $0 }
@@ -238,7 +256,8 @@ final class NativeWidgetController {
         }
     }
     func makeSnapshot(at now: Date = Date()) -> WidgetSnapshot {
-        var value = WidgetSnapshot(); value.generatedAt = now; value.session = session
+        var value = WidgetSnapshot(); value.generatedAt = now; value.session = model.recordingSession
+        value.appearance = appearance.rawValue
         value.preference = model.effectivePlayerPreference.rawValue
         if model.sessionSuspended {
             value.state = .sleeping; value.title = "Oruvi en reposo"; value.artist = "La reproducción se actualizará al volver."
@@ -253,7 +272,16 @@ final class NativeWidgetController {
             value.sourceName = String((systemApp?.localizedName ?? source.name).prefix(512))
             value.title = String(model.track.title.prefix(512))
             value.artist = String((model.track.artist.isEmpty ? model.activePlayer.name : model.track.artist).prefix(512))
+            value.album = model.track.album.isEmpty ? nil : String(model.track.album.prefix(512))
             value.playing = model.playbackIsPlaying
+            if model.artwork != nil, model.palette.count == 4 {
+                value.artworkPalette = model.palette.map { color in
+                    let red = UInt32((color.r * 255).rounded())
+                    let green = UInt32((color.g * 255).rounded())
+                    let blue = UInt32((color.b * 255).rounded())
+                    return (red << 16) | (green << 8) | blue
+                }
+            }
             if model.isResynchronizing {
                 // An empty command identity disables transport in older widgets too.
                 value.message = "Sincronizando canción…"
@@ -265,60 +293,69 @@ final class NativeWidgetController {
         }
         return value
     }
+    func preview() -> (value: WidgetSnapshot, image: NSImage?) {
+        var value = makeSnapshot()
+        if value.state == .ready { return (value, model.artwork) }
+        if value.state == .idle, keepsLastCover, let lastMusicCover {
+            value.artworkPalette = lastMusicCover.palette
+            return (value, NSImage(data: lastMusicCover.artwork))
+        }
+        return (value, nil)
+    }
     private func publishNow(force: Bool = false, reload: Bool = true, message: String = "") async {
         guard started, !stopped, force || Date() >= retryWriteAt else { return }
         serial += 1; let work = serial
         let suspension = model.sessionSuspensionGeneration
         let generation = suspension.withLock { $0 }
+        let revision = self.revision
+        let version = revision.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = {
+            revision.withLock { $0 == version } && suspension.withLock { $0 == generation }
+        }
         var value = makeSnapshot()
         if !message.isEmpty { value.message = message }
+        var saveMusicCover = false
         if value.state == .ready, let image = model.artwork {
-            let palette = model.palette
             let artworkSource = model.activePlayer == .system ? model.activeSystemBundleID : value.sourceID
-            if palette.count == 4 {
-                value.artworkPalette = palette.map { color in
-                    let red = UInt32((color.r * 255).rounded())
-                    let green = UInt32((color.g * 255).rounded())
-                    let blue = UInt32((color.b * 255).rounded())
-                    return (red << 16) | (green << 8) | blue
-                }
-            }
             if lastImage !== image {
                 var rect = NSRect(origin: .zero, size: image.size)
                 let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
                 let decoded = await Task.detached(priority: .utility) { cgImage.flatMap(Self.jpegThumbnail) }.value
-                guard !Task.isCancelled, !stopped, work == serial else { return }
+                guard !Task.isCancelled, !stopped, work == serial, isCurrent() else { return }
                 lastImage = image; thumbnail = decoded
             }
             value.artwork = thumbnail
-            if let thumbnail, artworkSource == PlayerSource.music.rawValue || artworkSource == PlayerSource.spotify.rawValue {
-                lastMusicCover = (thumbnail, value.artworkPalette)
-            }
+            saveMusicCover = keepsLastCover && (artworkSource == PlayerSource.music.rawValue || artworkSource == PlayerSource.spotify.rawValue)
         } else {
             lastImage = nil; thumbnail = nil
-            if value.state == .idle {
+            if value.state == .idle && keepsLastCover {
                 value.artwork = lastMusicCover?.artwork
                 value.artworkPalette = lastMusicCover?.palette
             } else if value.state == .disconnected {
                 lastMusicCover = nil
             }
         }
-        guard !stopped, !Task.isCancelled, work == serial,
-              suspension.withLock({ $0 == generation }), policy.needsWrite(value, force: force) else { return }
+        guard !stopped, !Task.isCancelled, work == serial, isCurrent(), policy.needsWrite(value, force: force) else { return }
         let failure = await withCheckedContinuation { continuation in
             io.async { [storage, value] in
                 // Container lookup may ask for access. Do not block the UI, and
                 // never keep a failed nil-container result forever after consent.
-                continuation.resume(returning: storage.writeVerified(value) { suspension.withLock { $0 == generation } })
+                continuation.resume(returning: storage.writeVerified(value, isCurrent: isCurrent))
             }
         }
-        guard !stopped, work == serial, suspension.withLock({ $0 == generation }) else { return }
+        guard !stopped, work == serial else { return }
+        guard isCurrent() else {
+            // The interrupted write may have been cleared, even on an A → B → A change.
+            requestPublication(force: true)
+            return
+        }
         if let failure {
             retryWriteAt = Date().addingTimeInterval(60)
             storageError = failure.message
             return
         }
         retryWriteAt = .distantPast; storageError = ""; lastPublishedAt = value.generatedAt
+        if saveMusicCover, let artwork = value.artwork { lastMusicCover = (artwork, value.artworkPalette) }
         policy.record(value, reload: false)
         // Renew the timeline's expiry as well as the file's freshness. Otherwise
         // a paused track can turn stale on screen despite healthy heartbeat writes.
@@ -353,7 +390,7 @@ final class NativeWidgetController {
             // Explicit recovery connects the selected player but NEVER sends a
             // play/pause/next command. Merely adding the widget does not opt in.
             message = await model.synchronizeNativeWidget(connectIfNeeded: true)
-        } else if session != self.session {
+        } else if session != model.recordingSession {
             message = await model.synchronizeNativeWidget(connectIfNeeded: false)
             if message.isEmpty { message = "Sesión actualizada. Vuelve a pulsar el control." }
         } else {
@@ -396,7 +433,7 @@ final class NativeWidgetController {
     }
     #endif
     nonisolated static func jpegThumbnail(_ image: CGImage) -> Data? {
-        let scale = min(1, 192.0 / Double(max(image.width, image.height)))
+        let scale = min(1, 384.0 / Double(max(image.width, image.height)))
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }

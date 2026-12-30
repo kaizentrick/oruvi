@@ -93,6 +93,38 @@ struct ReleaseVerification {
         check(PlaybackTime.format(121.9) == "2:01" && PlaybackTime.format(-2) == "0:00", "Playback time rounds down and clamps negative remaining time")
         check(PlaybackTime.format(.greatestFiniteMagnitude) == "—" && PlaybackTime.format(.nan) == "—", "Unknown or out-of-range media time never traps")
         let firstTrack = TrackIdentity(id: "first", title: "First", artist: "", album: "", duration: 100)
+        let recording = TrackIdentity(id: "a", title: "Ámbar (feat. Luz)", artist: "Mar", album: "Día - Single", duration: 180)
+        func matches(_ title: String = "Ambar", artist: String = "Mar & Luz", album: String = "Dia", duration: Double = 180) -> Bool {
+            RecordingMatcher.matches(track: recording, title: title, artist: artist, album: album, duration: duration)
+        }
+        check(matches() && matches("Ámbar (ft. Luz)", artist: "Mar", duration: 181.5),
+              "Accent and single suffix variants can move a guest credit from title to artist")
+        check(!matches(artist: "Mar") && !matches(artist: "Mar & Sol") && !matches(artist: "Mar Luz"), "Guest credits must agree")
+        let remix = TrackIdentity(id: "m", title: "Brisa (Norte Remix)", artist: "Mar, Luz Azul & Duna", album: "Marea", duration: 240)
+        func matchesRemix(_ title: String, _ artist: String) -> Bool {
+            RecordingMatcher.matches(track: remix, title: title, artist: artist, album: "Marea", duration: 241)
+        }
+        check(matchesRemix("Brisa - Norte Remix", "Mar;Duna;Luz Azul") &&
+              matchesRemix("Brisa (Norte Remix) [feat. Duna & Luz Azul]", "Mar"),
+              "Equivalent remix credits can reorder guests or move them to the title")
+        check(!matchesRemix("Brisa", "Mar, Luz Azul & Duna") && !matchesRemix("Brisa (Norte Remix)", "Duna, Mar & Luz Azul") &&
+              !matchesRemix("Brisa (Norte Remix)", "Mar, Luz & Azul Duna"), "Reject alternate cuts, leads and merged artist names")
+        check(!matches(album: "Dia Deluxe") && !matches(album: ""), "Never substitute a different or missing release")
+        check(!matches("Ambar (Live)") && !matches("Ambar Remix"), "Preserve recording version qualifiers")
+        check(!matches(duration: 184) && !matches(duration: .nan), "Reject other cuts and invalid durations")
+        var albumMate = recording
+        albumMate.id = "a2"; albumMate.title = "Otro"
+        var differentRelease = albumMate
+        differentRelease.album = "Noche"
+        var origin = ArtworkOrigin<String>()
+        check(origin.accept("A", for: recording) == "A" && origin.accept("A", for: albumMate) == "A",
+              "Tracks from the same album may share artwork")
+        check(origin.accept(nil, for: differentRelease) == nil && origin.accept("A", for: differentRelease) == nil
+              && origin.accept("A", for: differentRelease) == nil, "Missing or repeated updates cannot transfer another album's cover")
+        check(origin.accept("B", for: differentRelease) == "B", "Accept the delayed replacement immediately")
+        var otherPlayer = recording
+        otherPlayer.sourceID = "com.spotify.client"
+        check(!PlaybackRecovery.sameRecording(recording, otherPlayer), "Different players cannot accidentally share an ID")
         var nextTrack = firstTrack
         nextTrack.id = "next"
         var scrub = PlaybackScrub.idle
@@ -112,6 +144,12 @@ struct ReleaseVerification {
         check(scrub.finish(fraction: 0.75, on: nextTrack, duration: 120) == 90 && scrub.preview(on: nextTrack) == nil,
               "A fresh drag seeks using the current duration and clears its preview")
         var render = RenderPolicy(visible: true, onBattery: false, lowPower: false, hot: false, reduceMotion: false, mode: .adaptive)
+        check(RenderPolicy.meshSize(for: CGSize(width: 3840, height: 2160)) == CGSize(width: 960, height: 540),
+              "A 4K gradient uses one sixteenth of the original pixel count")
+        check(RenderPolicy.meshSize(for: CGSize(width: 1080, height: 1920)) == CGSize(width: 540, height: 960),
+              "Portrait screens preserve the mesh aspect ratio")
+        check(RenderPolicy.meshSize(for: CGSize(width: 512, height: 384)) == CGSize(width: 512, height: 384)
+              && RenderPolicy.meshSize(for: .zero) == .zero, "No upscaling or allocations for empty bounds")
         check(render.framesPerSecond == 24, "standby adapts to 24 fps on AC power")
         render.onBattery = true
         check(render.framesPerSecond == 0, "adaptive standby keeps the mesh static on battery")

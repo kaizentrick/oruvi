@@ -69,10 +69,10 @@ Standby se capturó mientras Apple Music reproducía **In the End**, de **LINKIN
 
 1. Abre **Oruvi** desde **Aplicaciones** al menos una vez.
 2. Haz clic secundario en el escritorio y elige **Editar widgets**.
-3. Busca **Oruvi**, selecciona **Música y Standby** y añade el tamaño pequeño o mediano.
+3. Busca **Oruvi**, selecciona **Música y Standby** y elige el tamaño pequeño, mediano o grande.
 4. En el notch, abre **Música**, conecta tu reproductor y empieza a reproducir. El widget toma la pista activa de Oruvi.
 
-Si aparece un aviso de datos compartidos, concede acceso a Oruvi para que el widget pueda leer el estado del reproductor. Si la tarjeta sigue vacía, abre **Ajustes → Widgets → Conectar y actualizar widgets**. macOS gestiona la colocación y el ritmo de refresco.
+Si aparece un aviso de datos compartidos, concede acceso a Oruvi para que el widget pueda leer el estado del reproductor. Si la tarjeta sigue vacía, abre **Ajustes → Widgets → Actualizar**. macOS gestiona la colocación y el ritmo de refresco.
 
 ## Participa
 
@@ -140,7 +140,7 @@ Los controles utilizan App Intents en el proceso de Oruvi. El widget refleja el 
 
 El widget no está ejecutándose continuamente: WidgetKit representa instantáneas y decide sus refrescos. Oruvi solicita actualización al cambiar el contenido, agrupa ráfagas y no escribe por cada segundo de progreso. No se garantiza portada instantánea en cada cambio; los controles validan sesión, pista y selección antes de actuar sobre un estado atrasado.
 
-Para compartir datos entre procesos se conserva una instantánea local en la caché del App Group. Incluye el estado, los metadatos actuales, una miniatura JPEG de hasta 192 píxeles y su paleta. Si se detiene Apple Music o Spotify, el widget conserva la última portada disponible con el mensaje «Nada en reproducción». El archivo se sobrescribe de forma atómica, caduca y se elimina al cerrar Oruvi. WidgetKit también administra sus propias representaciones. La extensión no tiene permisos de red, Apple Events, cámara o micrófono.
+Para compartir datos entre procesos se conserva una instantánea local en la caché del App Group. Incluye el estado, los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y su paleta. En **Ajustes → Widgets** puedes comparar los tres tamaños, elegir el fondo y decidir si conservas la última portada al detener Apple Music o Spotify. El archivo se sobrescribe de forma atómica, caduca y se elimina al cerrar Oruvi. WidgetKit también administra sus propias representaciones. La extensión no tiene permisos de red, Apple Events, cámara o micrófono.
 
 En **Ajustes → Widgets** se muestran instrucciones y se detectan los widgets añadidos. La 0.14.1 puede pedir acceso a datos compartidos por su firma ad hoc. Las versiones nuevas firman la app y su extensión con el mismo equipo de Apple para que compartan el contenedor de reproducción. Detalles en [Resources/MEDIA.md](Resources/MEDIA.md).
 

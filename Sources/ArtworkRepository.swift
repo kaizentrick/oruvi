@@ -1,10 +1,9 @@
-import Foundation
+import AppKit
 import ImageIO
 
 struct ArtworkPayload: Codable, Sendable {
-    var data: Data
-    var link: URL?
-    var savedAt: Date
+    let data: Data
+    let savedAt: Date
 }
 
 actor ArtworkRepository {
@@ -31,11 +30,12 @@ actor ArtworkRepository {
         try? location.setResourceValues(attributes)
     }
     func load(for track: TrackIdentity) async throws -> ArtworkPayload? {
+        guard track.duration.isFinite, (0..<86400).contains(track.duration), track.duration > 0,
+              !track.id.isEmpty, !track.title.isEmpty, !track.artist.isEmpty else { return nil }
         let name = LumaEnvironment.cacheName(track)
         let file = root.appendingPathComponent(name + ".json")
         if let cached = cachedArtwork(at: file) { return cached }
         if hasRecentMiss(name) { return nil }
-        guard track.duration.isFinite, track.duration > 0, !track.artist.isEmpty else { return nil }
         let generation = cacheGeneration
         let waited = try await lookupQueue.acquire()
         defer { lookupQueue.release() }
@@ -50,27 +50,26 @@ actor ArtworkRepository {
         let wait = 3.2 - (now - lastRequest)
         if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
         try Task.checkCancellation()
-        var components = URLComponents(string: "https://itunes.apple.com/search")!
+        guard var components = URLComponents(string: "https://itunes.apple.com/search") else { throw RemoteError.invalidURL }
         components.queryItems = [
             URLQueryItem(name: "term", value: track.title + " " + RecordingMatcher.primaryArtist(track.artist)),
             URLQueryItem(name: "media", value: "music"), URLQueryItem(name: "entity", value: "song"),
             URLQueryItem(name: "limit", value: "10"),
             URLQueryItem(name: "country", value: Locale.current.region?.identifier ?? "MX")
         ]
+        guard let url = components.url else { throw RemoteError.invalidURL }
         lastRequest = ProcessInfo.processInfo.systemUptime
-        let reply = try await client.get(components.url!)
+        let reply = try await client.get(url)
         try checkAppleLimit(reply)
         guard reply.status == 200 else { throw RemoteError.unavailable }
         let matches = try JSONDecoder().decode(CatalogResults.self, from: reply.data).results
-            .filter { RecordingMatcher.matches(track: track, title: $0.trackName ?? "", artist: $0.artistName ?? "", duration: ($0.trackTimeMillis ?? 0) / 1000) }
-            .sorted {
-                let a = RecordingMatcher.normalized($0.collectionName ?? "") == RecordingMatcher.normalized(track.album)
-                let b = RecordingMatcher.normalized($1.collectionName ?? "") == RecordingMatcher.normalized(track.album)
-                if a != b { return a }
-                return abs(($0.trackTimeMillis ?? 0) / 1000 - track.duration) <
-                    abs(($1.trackTimeMillis ?? 0) / 1000 - track.duration)
+            .filter {
+                RecordingMatcher.matches(track: track, title: $0.trackName ?? "", artist: $0.artistName ?? "",
+                                         album: $0.collectionName ?? "", duration: $0.duration) &&
+                    $0.artworkUrl100.flatMap(RecordingMatcher.appleArtworkURL) != nil
             }
-        guard let record = matches.first(where: { $0.artworkUrl100.flatMap(RecordingMatcher.appleArtworkURL) != nil }),
+        guard Set(matches.map { RecordingMatcher.albumName($0.collectionName ?? "") }).count == 1,
+              let record = matches.min(by: { abs($0.duration - track.duration) < abs($1.duration - track.duration) }),
               let original = record.artworkUrl100.flatMap(RecordingMatcher.appleArtworkURL) else {
             if generation == cacheGeneration, !Task.isCancelled { rememberMiss(name) }
             return nil
@@ -80,25 +79,23 @@ actor ArtworkRepository {
         let larger = Self.sizePattern.stringByReplacingMatches(
             in: sourceURL, range: NSRange(sourceURL.startIndex..<sourceURL.endIndex, in: sourceURL), withTemplate: "/600x600bb.")
         let imageURL = RecordingMatcher.appleArtworkURL(larger) ?? original
-        var image = try? await client.get(imageURL, maxBytes: 4_000_000)
-        try checkAppleLimit(image)
-        try Task.checkCancellation()
-        if (image?.status != 200 || !Self.isImage(image?.data ?? Data())), imageURL != original {
-            image = try await client.get(original, maxBytes: 4_000_000)
-            try checkAppleLimit(image)
-        }
-        guard let image, image.status == 200, Self.isImage(image.data) else { throw RemoteError.invalidResponse }
-        let link = record.trackViewUrl.flatMap(URL.init(string:)).flatMap { url -> URL? in
-            guard url.scheme == "https", let host = url.host?.lowercased(), ["music.apple.com", "itunes.apple.com"].contains(host) else { return nil }
-            return url
-        }
-        let payload = ArtworkPayload(data: image.data, link: link, savedAt: Date())
+        let image = try await catalogImage(preferred: imageURL, original: original)
+        let payload = ArtworkPayload(data: image, savedAt: Date())
         // A request started before clearing can finish for playback without repopulating the cache.
         if generation == cacheGeneration, !Task.isCancelled, let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: file, options: .atomic)
             prune()
         }
         return payload
+    }
+    private func catalogImage(preferred: URL, original: URL) async throws -> Data {
+        for url in preferred == original ? [original] : [preferred, original] {
+            let reply = try? await client.get(url, maxBytes: 4_000_000)
+            try Task.checkCancellation()
+            try checkAppleLimit(reply)
+            if let reply, reply.status == 200, Self.isImage(reply.data) { return reply.data }
+        }
+        throw RemoteError.invalidResponse
     }
     private func hasRecentMiss(_ name: String) -> Bool {
         guard let deadline = catalogMisses[name] else { return false }
@@ -136,7 +133,7 @@ actor ArtworkRepository {
             throw RemoteError.rateLimited(until: spotifyBlockedUntil)
         }
         guard result.status == 200, Self.isImage(result.data) else { throw RemoteError.invalidResponse }
-        return ArtworkPayload(data: result.data, link: nil, savedAt: Date())
+        return ArtworkPayload(data: result.data, savedAt: Date())
     }
     private static func isImage(_ data: Data) -> Bool {
         guard !data.isEmpty, data.count <= 4_000_000,
@@ -171,6 +168,47 @@ private struct CatalogSong: Decodable {
     let artistName: String?
     let collectionName: String?
     let trackTimeMillis: Double?
+    var duration: Double { (trackTimeMillis ?? 0) / 1000 }
     let artworkUrl100: String?
-    let trackViewUrl: String?
+}
+
+/// The same 24 × 24 sample provides the palette and detects old covers even
+/// when the Music and Now Playing bridges supply different file encodings.
+struct DecodedArtwork {
+    let image: NSImage
+    let palette: [RGB]
+    let sample: [UInt8]
+
+    init?(_ data: Data) {
+        guard data.count <= 8 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 960, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 24 * 24 * 4)
+        let colors: [RGB] = pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return RGB.dusk }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 24, height: 24))
+            let pointer = bytes.bindMemory(to: UInt8.self)
+            var bins: [Int: (Double, Double, Double, Int)] = [:]
+            for index in stride(from: 0, to: pointer.count, by: 4) {
+                let r = Double(pointer[index]) / 255, g = Double(pointer[index + 1]) / 255, b = Double(pointer[index + 2]) / 255
+                guard pointer[index + 3] > 200, max(r, max(g, b)) > 0.10, min(r, min(g, b)) < 0.94 else { continue }
+                let key = (Int(pointer[index]) / 32) * 64 + (Int(pointer[index + 1]) / 32) * 8 + Int(pointer[index + 2]) / 32
+                let old = bins[key] ?? (0, 0, 0, 0); bins[key] = (old.0 + r, old.1 + g, old.2 + b, old.3 + 1)
+            }
+            var result: [RGB] = []
+            for bin in bins.sorted(by: { $0.value.3 == $1.value.3 ? $0.key < $1.key : $0.value.3 > $1.value.3 }) {
+                let n = Double(bin.value.3), c = RGB(r: bin.value.0 / n, g: bin.value.1 / n, b: bin.value.2 / n)
+                if result.allSatisfy({ abs($0.r - c.r) + abs($0.g - c.g) + abs($0.b - c.b) > 0.30 }) { result.append(c) }
+                if result.count == 4 { break }
+            }
+            guard let first = result.first else { return RGB.dusk }
+            while result.count < 4 {
+                let k = [0.65, 0.85, 1.15, 0.75][result.count]
+                result.append(RGB(r: min(0.88, first.r * k + 0.05), g: min(0.88, first.g * k + 0.05), b: min(0.88, first.b * k + 0.05)))
+            }
+            return result
+        }
+        self.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        palette = colors
+        sample = pixels
+    }
 }

@@ -32,14 +32,13 @@ final class OruviApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         let model = StandbyModel.shared
         model.settingsOpen = false
         let frame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let viewWindow = StandbyWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let viewWindow = StandbyWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
         viewWindow.isReleasedWhenClosed = false
         viewWindow.isRestorable = false
         viewWindow.tabbingMode = .disallowed
         viewWindow.hasShadow = false
         viewWindow.backgroundColor = .black
         viewWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        viewWindow.contentView = FirstClickHostingView(rootView: StandbyHost(model: model))
         window = viewWindow
         model.attach(window: viewWindow)
         let controller = AmbientRuntime(model: model, window: viewWindow)

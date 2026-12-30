@@ -20,7 +20,7 @@ struct VerifySurfaces {
             count += 1; precondition(condition(), message)
         }
         var checkedArtworkCancellation = false
-        let cancelledArtwork = LumaReadMusicArtwork("unused", "unused", "") {
+        let cancelledArtwork = LumaReadMusicArtwork("unused", "unused", "", "", 0) {
             checkedArtworkCancellation = true
             return true
         }
@@ -320,6 +320,14 @@ struct VerifySurfaces {
         countdown.sound = false
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ArtworkFixture.self]
+        guard let png = DecodedArtwork(ArtworkFixture.png), let tiff = png.image.tiffRepresentation,
+              let recoded = DecodedArtwork(tiff) else { preconditionFailure("cover recoding failed") }
+        var pixelOwner = ArtworkOrigin<[UInt8]>()
+        let owner = TrackIdentity(id: "one", title: "Test", artist: "QA", album: "First", duration: 180)
+        var replacement = owner
+        replacement.album = "Second"
+        expect(tiff != ArtworkFixture.png && pixelOwner.accept(png.sample, for: owner) != nil &&
+               pixelOwner.accept(recoded.sample, for: replacement) == nil, "the same pixels cannot cross albums via another file format")
         let session = URLSession(configuration: configuration)
         let covers = StandbyModel(artworkRepository: ArtworkRepository(client: BoundedHTTPClient(session: session)))
         defer { covers.shutdown(); session.invalidateAndCancel() }
@@ -347,12 +355,26 @@ struct VerifySurfaces {
         expect(covers.artwork != nil && covers.artwork !== first, "a later Spotify URL replaces the artwork even when embedded data is corrupt")
         applySpotify("replacement")
         expect(covers.artworkStatus == "Portada de Spotify", "unchanged Spotify URLs keep the decoded cover")
+        let verifiedCover = covers.artwork
+        applySpotify("replacement", embedded: Data([4, 5, 6]))
+        await until { covers.artworkStatus == "Portada de Spotify" }
+        expect(covers.artwork === verifiedCover, "corrupt embedded art keeps the verified cover and its source")
         applySpotify("replacement", embedded: ArtworkFixture.png)
         await until { covers.artworkStatus == "Portada del reproductor" }
+        let embeddedCover = covers.artwork
+        covers.apply(["status": "notRunning"])
+        expect(covers.artwork == nil && covers.artworkStatus.isEmpty, "a cleared track hides the image and its source")
+        applySpotify("replacement")
+        expect(covers.artwork === embeddedCover && covers.artworkStatus == "Portada del reproductor",
+               "the same recording restores the actual cover source without needing a second embedded image")
         applySpotify("different")
         expect(covers.artworkStatus == "Portada del reproductor", "prefer embedded artwork while it is valid for the same song")
         applySpotify("", id: "spotify:track:next")
         expect(covers.artwork == nil, "a different song never inherits Spotify's previous cover or URL")
+        applySpotify("different", id: "spotify:track:next", embedded: ArtworkFixture.png)
+        await until { covers.artworkStatus == "Portada no disponible" || covers.artwork != nil }
+        expect(covers.artwork == nil && ArtworkFixture.requestCount("/different") == 0,
+               "the previous item's bytes and URL stay rejected when repeated after the new title")
         applySpotify("late", id: "spotify:track:next")
         await until { covers.artworkStatus == "Portada de Spotify" }
         expect(covers.artwork != nil, "a URL arriving after the song did should be used immediately")
@@ -362,7 +384,7 @@ struct VerifySurfaces {
         let coverBeforeTransition = covers.artwork
         covers.apply(["status": "transition"])
         await until { !ArtworkFixture.isHolding("/transition-cover") }
-        expect(covers.artwork === coverBeforeTransition && covers.artworkStatus != "Recuperando portada…",
+        expect(covers.artwork === coverBeforeTransition && covers.artworkStatus == "Portada de Spotify",
                "an uncertain playback sample cancels the cover request but keeps the verified image")
         ArtworkFixture.release("/transition-cover")
         applySpotify("transition-cover", id: "spotify:track:next")
@@ -434,7 +456,9 @@ struct VerifySurfaces {
                "downloads starting after clearing may populate the cache")
         let imported = support.appendingPathComponent("ImportedLyrics")
         try manager.createDirectory(at: imported, withIntermediateDirectories: true)
-        let importedFile = imported.appendingPathComponent(name)
+        let legacyName = LumaEnvironment.cacheName(track, legacy: true) + ".json"
+        expect(legacyName != name, "previously downloaded matches have to pass the new release checks")
+        let importedFile = imported.appendingPathComponent(legacyName)
         try JSONEncoder().encode(legacyLyrics).write(to: importedFile)
         let importedResult = await lyricRepository.load(for: track, allowNetwork: false)
         guard case .available(let importedLyrics) = importedResult else { preconditionFailure("legacy imported lyrics must remain readable") }
@@ -479,6 +503,25 @@ struct VerifySurfaces {
         }
         expect(ArtworkFixture.requestCount("/api/get") == beforeInstrumental + 2,
                "clearing the cache resets the confirmed absence of lyrics")
+
+        let edition = TrackIdentity(id: "edition", title: "Edition QA", artist: "QA Artist", album: "Studio", duration: 120)
+        guard case .available(let sync) = await lyricRepository.load(for: edition, allowNetwork: true) else {
+            preconditionFailure("a conflicting direct lookup can recover via a verified search result")
+        }
+        expect(sync.lines.first?.text == "Correct", "skip another release and a cue past the end of the recording")
+        let editionArtwork = ArtworkRepository(root: support, client: client)
+        let rightCover = try await editionArtwork.load(for: edition)
+        expect(rightCover != nil && ArtworkFixture.requestCount("/studio/600x600bb.png") == 1 &&
+               ArtworkFixture.requestCount("/live/600x600bb.png") == 0, "select the correct album before downloading any cover")
+        var unknownRelease = edition
+        unknownRelease.album = ""
+        let ambiguousCover = try await ArtworkRepository(root: support, client: client).load(for: unknownRelease)
+        expect(ambiguousCover == nil, "multiple releases without a known album must not pick the first cover")
+        let directBefore = ArtworkFixture.requestCount("/api/get")
+        guard case .unavailable = await lyricRepository.load(for: unknownRelease, allowNetwork: true) else {
+            preconditionFailure("ambiguous editions must not provide a timed lyric")
+        }
+        expect(ArtworkFixture.requestCount("/api/get") == directBefore, "an unknown release skips the single-result endpoint")
 
         let referenceTime = Date(timeIntervalSince1970: 1_767_225_600)
         expect(BoundedHTTPClient.retryDelay(" 120 ", now: referenceTime) == 120
@@ -531,6 +574,21 @@ struct VerifySurfaces {
                "disabling the catalog removes its cooldown message without disabling local cover lookup")
         let closedMusic = SystemMediaSnapshot(payload: ["bundleIdentifier": PlayerSource.music.rawValue,
                                                         "title": "Previous song", "playing": true], uptime: 100, epoch: 100)!
+        var musicReply: [String: Any] = ["status": "ok", "id": "new", "title": "New song", "artist": "QA", "playing": true]
+        let recovering = PlayerRouter(isRunning: { $0 == .music }, readNative: { _ in musicReply })
+        func recoverMusic() -> [String: Any] {
+            recovering.resolve(preference: .automatic, preferred: .music, system: closedMusic)
+        }
+        expect(recoverMusic()["id"] as? String == "new", "native Music wins over stale Now Playing metadata")
+        musicReply = ["status": "transition"]
+        expect(recoverMusic()["status"] as? String == "transition", "a queue transition cannot restore an older system song")
+        musicReply = ["status": "error"]
+        expect(recoverMusic()["status"] as? String == "error", "a short IPC failure cannot restore an older song")
+        musicReply = ["status": "denied"]
+        expect(recoverMusic()["source"] as? String == PlayerSource.system.rawValue, "an automation denial allows system playback")
+        musicReply = ["status": "ok", "id": "restored", "title": "Music", "playing": false]
+        recovering.playerRestarted(.music)
+        expect(recoverMusic()["id"] as? String == "restored", "a restart retires the old permission state and refreshes Music")
         var running: Set<PlayerSource> = [.spotify]
         var lastMusicStatus = "stopped"
         var inspected: [PlayerSource] = []
@@ -603,26 +661,33 @@ struct VerifySurfaces {
         var commandSession = 1
         var commandReads = 0
         var deliveredCommands = 0
+        let displayedTrack = TrackIdentity(id: "track", title: "Test", artist: "Artist", album: "Studio", duration: 100)
         let commandRouter = PlayerRouter(isRunning: { _ in true }, readNative: { _ in
             commandReads += 1
             commandSession += 1
-            return ["status": "ok", "id": "track"]
+            return ["status": "ok", "id": "track", "title": "Test", "artist": "Artist", "album": "Studio", "duration": 100]
         }, dispatchNative: { _, _, _, _ in
             deliveredCommands += 1
             return ["status": "ok"]
         })
         let staleToggle = commandRouter.command("toggle", position: 0, source: .music,
-                                                preference: .music, expectedTrackID: "track") { commandSession == 0 }
+                                                preference: .music, expectedTrack: displayedTrack) { commandSession == 0 }
         expect(staleToggle["status"] as? String == "transition" && commandReads == 0 && deliveredCommands == 0,
                "a queued control is skipped before any player interaction when its session has changed")
         let staleSeek = commandRouter.command("seek", position: 30, source: .music,
-                                              preference: .music, expectedTrackID: "track") { commandSession == 1 }
+                                              preference: .music, expectedTrack: displayedTrack) { commandSession == 1 }
         expect(staleSeek["status"] as? String == "transition" && commandReads == 1 && deliveredCommands == 0,
                "a control invalidated during its native track lookup is not delivered")
         let currentToggle = commandRouter.command("toggle", position: 0, source: .music,
-                                                  preference: .music, expectedTrackID: "track") { commandSession == 2 }
+                                                  preference: .music, expectedTrack: displayedTrack) { commandSession == 2 }
         expect(currentToggle["status"] as? String == "ok" && commandReads == 1 && deliveredCommands == 1,
                "a current native control keeps the direct dispatch path")
+        var otherEdition = displayedTrack
+        otherEdition.album = "Live"
+        let reusedID = commandRouter.command("next", position: 0, source: .music, preference: .music,
+                                             expectedTrack: otherEdition, requireSameTrack: true)
+        expect(reusedID["status"] as? String == "transition" && deliveredCommands == 1,
+               "a reused streaming ID cannot deliver a stale widget command to a different release")
         let lockFile = support.appendingPathComponent("verification.instance")
         do {
             let owner = try ApplicationInstanceLock.acquire(at: lockFile)
@@ -842,6 +907,7 @@ private final class ArtworkFixture: URLProtocol, @unchecked Sendable {
         let url = request.url!
         let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let rateTrack = parameters.contains { $0.value?.hasPrefix("Rate QA") == true }
+        let edition = parameters.contains { $0.value?.hasPrefix("Edition QA") == true }
         let status: Int
         if url.path == "/spotify-limited" || (url.path == "/api/get" && rateTrack) { status = 429 }
         else if url.path == "/rate/600x600bb.png" { status = 503 }
@@ -849,6 +915,19 @@ private final class ArtworkFixture: URLProtocol, @unchecked Sendable {
         let headers = status == 200 ? nil : ["Retry-After": "120", "Content-Length": "9000000"]
         let data: Data
         switch url.path {
+        case "/api/get" where edition:
+            data = Data(#"{"trackName":"Edition QA","artistName":"QA Artist","albumName":"Live","duration":120,"syncedLyrics":"[00:00.00]Wrong release"}"#.utf8)
+        case "/api/search" where edition:
+            data = Data(#"""
+            [{"trackName":"Edition QA","artistName":"QA Artist","albumName":"Live","duration":120,"syncedLyrics":"[00:00.00]Wrong release"},
+             {"trackName":"Edition QA","artistName":"QA Artist","albumName":"Studio","duration":120,"syncedLyrics":"[04:00.00]Out of range"},
+             {"trackName":"Edition QA","artistName":"QA Artist","albumName":"Studio","duration":121,"syncedLyrics":"[00:00.00]Correct"}]
+            """#.utf8)
+        case "/search" where edition:
+            data = Data(#"""
+            {"results":[{"trackName":"Edition QA","artistName":"QA Artist","collectionName":"Live","trackTimeMillis":120000,"artworkUrl100":"https://is1-ssl.mzstatic.com/live/100x100bb.png"},
+                        {"trackName":"Edition QA","artistName":"QA Artist","collectionName":"Studio","trackTimeMillis":121000,"artworkUrl100":"https://is1-ssl.mzstatic.com/studio/100x100bb.png"}]}
+            """#.utf8)
         case "/api/get":
             let isInstrumental = parameters.contains(URLQueryItem(name: "track_name", value: "Instrumental QA"))
             let json = isInstrumental

@@ -63,7 +63,6 @@ struct StandbyView: View {
         }
         .frame(minWidth: 480, minHeight: 380)
         .ignoresSafeArea(.container, edges: .all)
-        .background { WindowAccessor(model: model).frame(width: 1, height: 1).allowsHitTesting(false) }
         .sheet(isPresented: $model.settingsOpen) { SettingsPanel(model: model) }
         .overlay(alignment: .top) {
             if let message = model.toastMessage {
@@ -410,22 +409,6 @@ struct PlaybackScrubber: View {
     private func unit(_ value: Double) -> Double { min(1, max(0, value)) }
 }
 
-private struct WindowAccessor: NSViewRepresentable {
-    let model: StandbyModel
-    func makeNSView(context: Context) -> NSView { AccessView(model: model) }
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let window = nsView.window { DispatchQueue.main.async { model.attach(window: window) } }
-    }
-    final class AccessView: NSView {
-        let model: StandbyModel
-        init(model: StandbyModel) { self.model = model; super.init(frame: .zero) }
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window { DispatchQueue.main.async { self.model.attach(window: window) } }
-        }
-    }
-}
 extension View {
     @ViewBuilder func lumaGlass(model: StandbyModel, radius: Double) -> some View {
         if model.reduceTransparency {

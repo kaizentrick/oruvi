@@ -31,7 +31,6 @@ actor LyricsRepository {
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? cacheURL.setResourceValues(values)
     }
-    private func filename(_ track: TrackIdentity) -> String { LumaEnvironment.cacheName(track) + ".json" }
     private func read(_ url: URL, maxAge: TimeInterval? = nil) -> LyricsPayload? {
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_000_000,
               let data = try? Data(contentsOf: url), let payload = try? JSONDecoder().decode(LyricsPayload.self, from: data),
@@ -52,10 +51,11 @@ actor LyricsRepository {
         let pause = 0.65 - (now - lastRequest)
         if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
         try Task.checkCancellation()
-        var url = URLComponents(string: "https://lrclib.net/api/" + endpoint)!
+        guard var url = URLComponents(string: "https://lrclib.net/api/" + endpoint) else { throw RemoteError.invalidURL }
         url.queryItems = items
+        guard let endpointURL = url.url else { throw RemoteError.invalidURL }
         lastRequest = ProcessInfo.processInfo.systemUptime
-        let reply = try await client.get(url.url!)
+        let reply = try await client.get(endpointURL)
         if let deadline = reply.retryDeadline {
             blockedUntil = deadline
             throw RemoteError.rateLimited(until: deadline)
@@ -63,12 +63,15 @@ actor LyricsRepository {
         return reply
     }
     func load(for track: TrackIdentity, allowNetwork: Bool) async -> LyricsResult {
-        let name = filename(track)
-        if let saved = read(local.appendingPathComponent(name)) { return .available(saved) }
+        guard track.duration.isFinite, (0..<86400).contains(track.duration) else { return .message }
+        let name = LumaEnvironment.cacheName(track) + ".json"
+        if let saved = read(local.appendingPathComponent(name)) ??
+            read(local.appendingPathComponent(LumaEnvironment.cacheName(track, legacy: true) + ".json")) {
+            return .available(saved)
+        }
         guard allowNetwork else { return .message }
         if let cached = downloadedResult(name) { return cached }
-        guard !track.id.isEmpty, !track.title.isEmpty, !track.artist.isEmpty,
-              track.duration.isFinite, track.duration >= 1, track.duration <= 3600 else {
+        guard !track.id.isEmpty, !track.title.isEmpty, !track.artist.isEmpty, (1...3600).contains(track.duration) else {
             return .message
         }
         let generation = cacheGeneration
@@ -78,20 +81,24 @@ actor LyricsRepository {
             try Task.checkCancellation()
             // The preceding request may have finished looking up this same track.
             if waited, let cached = downloadedResult(name) { return cached }
-            let reply = try await request("get", items: [
-                URLQueryItem(name: "track_name", value: track.title), URLQueryItem(name: "artist_name", value: track.artist),
-                URLQueryItem(name: "album_name", value: track.album), URLQueryItem(name: "duration", value: String(Int(track.duration.rounded())))
-            ])
-            guard reply.status == 200 || reply.status == 404 else { return .retry }
-            var records: [RemoteLyrics] = []
-            if reply.status == 200 { records = [try JSONDecoder().decode(RemoteLyrics.self, from: reply.data)] }
-            if let record = records.first, record.matches(track), record.instrumental == true {
-                rememberMiss(name, generation: generation)
-                return .unavailable
-            }
-            if let record = records.first, record.matches(track), let payload = payload(record) {
-                save(payload, name: name, generation: generation)
-                return .available(payload)
+            // Without an album a single hit cannot establish which release it came from.
+            if !RecordingMatcher.albumName(track.album).isEmpty {
+                let reply = try await request("get", items: [
+                    URLQueryItem(name: "track_name", value: track.title), URLQueryItem(name: "artist_name", value: track.artist),
+                    URLQueryItem(name: "album_name", value: track.album), URLQueryItem(name: "duration", value: String(Int(track.duration.rounded())))
+                ])
+                guard reply.status == 200 || reply.status == 404 else { return .retry }
+                if reply.status == 200, let record = try? JSONDecoder().decode(RemoteLyrics.self, from: reply.data),
+                   record.matches(track) {
+                    if record.instrumental == true {
+                        rememberMiss(name, generation: generation)
+                        return .unavailable
+                    }
+                    if let payload = payload(record, for: track) {
+                        save(payload, name: name, generation: generation)
+                        return .available(payload)
+                    }
+                }
             }
             // A strict search fallback handles collaborative credits and differing album spellings.
             // It never assigns the first search result or fabricates timestamps for plain lyrics.
@@ -100,18 +107,15 @@ actor LyricsRepository {
                 URLQueryItem(name: "artist_name", value: RecordingMatcher.primaryArtist(track.artist))
             ])
             guard search.status == 200 else { return .retry }
-            records = try JSONDecoder().decode([RemoteLyrics].self, from: search.data)
+            let records = try JSONDecoder().decode([RemoteLyrics].self, from: search.data)
                 .filter { $0.matches(track) }
-                .sorted {
-                    let a = RecordingMatcher.normalized($0.albumName ?? "") == RecordingMatcher.normalized(track.album)
-                    let b = RecordingMatcher.normalized($1.albumName ?? "") == RecordingMatcher.normalized(track.album)
-                    if a != b { return a }
-                    return abs(($0.duration ?? 0) - track.duration) < abs(($1.duration ?? 0) - track.duration)
-                }
-            for record in records {
-                if let payload = payload(record) {
-                    save(payload, name: name, generation: generation)
-                    return .available(payload)
+                .sorted { abs(($0.duration ?? 0) - track.duration) < abs(($1.duration ?? 0) - track.duration) }
+            if Set(records.map { RecordingMatcher.albumName($0.albumName ?? "") }).count == 1 {
+                for record in records {
+                    if let payload = payload(record, for: track) {
+                        save(payload, name: name, generation: generation)
+                        return .available(payload)
+                    }
                 }
             }
             rememberMiss(name, generation: generation)
@@ -125,9 +129,10 @@ actor LyricsRepository {
         if let date = misses[name], Date().timeIntervalSince(date) < 600 { return .unavailable }
         return nil
     }
-    private func payload(_ record: RemoteLyrics) -> LyricsPayload? {
+    private func payload(_ record: RemoteLyrics, for track: TrackIdentity) -> LyricsPayload? {
+        guard record.instrumental != true else { return nil }
         let lines = LRCParser.parse(record.syncedLyrics ?? "")
-        guard lines.contains(where: { !$0.text.isEmpty }) else { return nil }
+        guard let last = lines.last(where: { !$0.text.isEmpty }), last.time <= track.duration + 2.1 else { return nil }
         return LyricsPayload(lines: lines, source: "LRCLIB · sincronización por línea", savedAt: Date(),
                              parserVersion: LRCParser.cacheVersion)
     }
@@ -164,6 +169,7 @@ private struct RemoteLyrics: Decodable {
     let instrumental: Bool?
     let syncedLyrics: String?
     func matches(_ track: TrackIdentity) -> Bool {
-        RecordingMatcher.matches(track: track, title: trackName ?? "", artist: artistName ?? "", duration: duration ?? 0)
+        RecordingMatcher.matches(track: track, title: trackName ?? "", artist: artistName ?? "",
+                                 album: albumName ?? "", duration: duration ?? 0)
     }
 }

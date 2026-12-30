@@ -1,5 +1,5 @@
 #import "MusicBridge.h"
-#import <ScriptingBridge/ScriptingBridge.h>
+#import "PlayerBridge.h"
 #import <AppKit/AppKit.h>
 
 // Narrow declarations for Spotify desktop's public Apple Events dictionary.
@@ -22,27 +22,10 @@
 - (void)nextTrack;
 - (void)previousTrack;
 @end
-@interface OruviSpotifyState : NSObject <SBApplicationDelegate>
-@property (strong) OruviSpotifyApplication *app;
-@property (strong) NSError *error;
-@property (copy) NSDictionary *options;
-@property double optionsReadAt;
-@end
-@implementation OruviSpotifyState
-- (instancetype)init {
-    if ((self = [super init])) {
-        self.app = (OruviSpotifyApplication *)[[SBApplication alloc] initWithBundleIdentifier:@"com.spotify.client"];
-        self.app.delegate = self;
-        self.app.timeout = 45;
-        self.optionsReadAt = -INFINITY;
-    }
-    return self;
-}
-- (id)eventDidFail:(const AppleEvent *)event withError:(NSError *)error { self.error = error; return nil; }
-@end
+typedef OruviPlayerBridge<OruviSpotifyApplication *> OruviSpotifyState;
 static OruviSpotifyState *Spotify(void) {
     static OruviSpotifyState *value; static dispatch_once_t once;
-    dispatch_once(&once, ^{ value = [OruviSpotifyState new]; }); return value;
+    dispatch_once(&once, ^{ value = [OruviPlayerBridge new]; }); return value;
 }
 static NSString *SpotifyText(id value) { return [value isKindOfClass:NSString.class] ? value : @""; }
 static NSDictionary *SpotifyFailure(OruviSpotifyState *state) {
@@ -51,10 +34,8 @@ static NSDictionary *SpotifyFailure(OruviSpotifyState *state) {
 }
 NSDictionary *OruviReadSpotifySnapshot(void) {
     @autoreleasepool {
-        // Do not initialize a scripting proxy unless Spotify is actually running.
-        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.spotify.client"].count == 0) return @{ @"status": @"notRunning" };
-        OruviSpotifyState *bridge = Spotify(); bridge.error = nil;
-        if (!bridge.app || !bridge.app.isRunning) return @{ @"status": @"notRunning" };
+        OruviSpotifyState *bridge = Spotify();
+        if (![bridge connectToRunningPlayer:@"com.spotify.client"]) return @{ @"status": @"notRunning" };
         @try {
             NSInteger state = bridge.app.playerState;
             if (bridge.error) return SpotifyFailure(bridge);
@@ -99,9 +80,8 @@ NSDictionary *OruviReadSpotifySnapshot(void) {
 }
 NSDictionary *OruviSpotifyCommand(NSString *command, double position, BOOL checkPlayerState) {
     @autoreleasepool {
-        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.spotify.client"].count == 0) return @{ @"status": @"notRunning" };
-        OruviSpotifyState *bridge = Spotify(); bridge.error = nil;
-        if (!bridge.app || !bridge.app.isRunning) return @{ @"status": @"notRunning" };
+        OruviSpotifyState *bridge = Spotify();
+        if (![bridge connectToRunningPlayer:@"com.spotify.client"]) return @{ @"status": @"notRunning" };
         @try {
             if (checkPlayerState) {
                 NSInteger state = bridge.app.playerState;
@@ -127,15 +107,4 @@ NSDictionary *OruviSpotifyCommand(NSString *command, double position, BOOL check
         } @catch (NSException *exception) { return @{ @"status": @"error", @"message": @"Spotify no pudo ejecutar el control." }; }
     }
 }
-void OruviResetSpotifyBridge(void) {
-    if (![NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.spotify.client"].count) return;
-    OruviSpotifyState *bridge = Spotify();
-    bridge.error = nil;
-    bridge.options = nil;
-    bridge.optionsReadAt = -INFINITY;
-}
-BOOL OruviValidateSpotifyBindings(void) {
-    // A missing app is an expected state, not evidence that live controls were tested.
-    if (![NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.spotify.client"]) return NO;
-    return [Spotify().app respondsToSelector:@selector(currentTrack)] && [Spotify().app respondsToSelector:@selector(playpause)];
-}
+void OruviResetSpotifyBridge(void) { [Spotify() reset]; }

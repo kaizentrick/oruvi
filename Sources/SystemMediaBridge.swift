@@ -24,12 +24,13 @@ final class SystemMediaBridge: @unchecked Sendable {
     private var pipe: Pipe?
     private var generation = 0
     private var frames = SystemMediaFrames()
+    private var stream = SystemMediaStream()
     private let makeStreamProcess: () -> Process?
     private var streamStartedAt = 0.0
     private var restartPolicy = SystemMediaRestartPolicy()
 
     init(makeStreamProcess: @escaping () -> Process? = {
-        SystemMediaBridge.makeProcess(["stream", "--no-diff", "--debounce=100", "--micros", "--allow-missing-title"])
+        SystemMediaBridge.makeProcess(["stream", "--debounce=100", "--micros", "--allow-missing-title"])
     }) {
         self.makeStreamProcess = makeStreamProcess
     }
@@ -106,9 +107,16 @@ final class SystemMediaBridge: @unchecked Sendable {
                 do {
                     for frame in try self.frames.append(bytes) {
                         guard let envelope = (try? JSONSerialization.jsonObject(with: frame)) as? [String: Any],
-                              envelope["type"] as? String == "data", envelope["diff"] as? Bool != true else { continue }
-                        let payload = envelope["payload"] as? [String: Any] ?? [:]
-                        self.publish(SystemMediaSnapshot(payload: payload, uptime: ProcessInfo.processInfo.systemUptime, epoch: Date().timeIntervalSince1970))
+                              envelope["type"] as? String == "data",
+                              let payload = envelope["payload"] as? [String: Any] else {
+                            // A lost delta makes subsequent patches unsafe until the next full frame.
+                            if self.stream.hasBaseline { self.streamFailed(); return }
+                            continue
+                        }
+                        let value = self.stream.apply(payload, diff: envelope["diff"] as? Bool == true,
+                                                      uptime: ProcessInfo.processInfo.systemUptime,
+                                                      epoch: Date().timeIntervalSince1970)
+                        self.publish(value)
                     }
                 } catch { self.streamFailed() }
             }
@@ -135,7 +143,10 @@ final class SystemMediaBridge: @unchecked Sendable {
         generation += 1
         pipe?.fileHandleForReading.readabilityHandler = nil
         if let task = process { Self.terminate(task) }
-        pipe = nil; process = nil; frames = SystemMediaFrames(); publish(nil)
+        pipe = nil; process = nil
+        frames = SystemMediaFrames()
+        stream = SystemMediaStream()
+        publish(nil)
     }
     private static func terminate(_ task: Process) {
         guard task.isRunning else { return }

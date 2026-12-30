@@ -117,30 +117,45 @@ enum MotivationalPhrases {
 }
 
 enum RecordingMatcher {
-    private static let primaryArtistRegex = try! NSRegularExpression(pattern: #"\s+(?:&|feat\.?|ft\.?|featuring|with|x)\s+|,\s+"#, options: .caseInsensitive)
-    private static let featuredSuffixRegex = try! NSRegularExpression(pattern: #"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+[^\)\]]+[\)\]]"#, options: .caseInsensitive)
+    private static let artistSeparator = try! NSRegularExpression(pattern: #"\s+(?:&|feat\.?|ft\.?|featuring|with|x)\s+|,\s+|;\s*"#, options: .caseInsensitive)
+    private static let featuredSuffixRegex = try! NSRegularExpression(pattern: #"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]"#, options: .caseInsensitive)
+    private static let releaseSuffix = try! NSRegularExpression(pattern: #"\s+[-–—]\s+(?:single|ep)\s*$"#, options: .caseInsensitive)
     static func normalized(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
     }
     static func primaryArtist(_ value: String) -> String {
         let ns = value as NSString
-        let match = primaryArtistRegex.firstMatch(in: value, range: NSRange(location: 0, length: ns.length))
+        let match = artistSeparator.firstMatch(in: value, range: NSRange(location: 0, length: ns.length))
         return match.map { ns.substring(to: $0.range.location) } ?? value
     }
-    static func title(_ value: String) -> String {
-        // Remove a featured-credit suffix, never live/remix/remastered version labels.
-        let ns = value as NSString
-        let stripped = featuredSuffixRegex.stringByReplacingMatches(in: value, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-        return normalized(stripped)
+    static func albumName(_ value: String) -> String {
+        normalized(releaseSuffix.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: ""))
     }
-    static func matches(track: TrackIdentity, title candidateTitle: String, artist: String, duration: Double, tolerance: Double = 2.1) -> Bool {
+    private static func artistNames(_ text: String) -> [String] {
+        let names = artistSeparator.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                                            withTemplate: "\n")
+        return names.components(separatedBy: .newlines).map(normalized).filter { !$0.isEmpty }
+    }
+    private static func credits(title: String, artist: String) -> (title: String, lead: String, guests: Set<String>) {
+        let range = NSRange(title.startIndex..., in: title)
+        let name = featuredSuffixRegex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
+        // Services move collaborators between title and artist or list them in a
+        // different order. Keep the lead and the boundaries between names intact.
+        let artists = artistNames(artist)
+        var guests = Set(artists.dropFirst())
+        for match in featuredSuffixRegex.matches(in: title, range: range) {
+            guests.formUnion(artistNames((title as NSString).substring(with: match.range(at: 1))))
+        }
+        return (normalized(name), artists.first ?? "", guests)
+    }
+    static func matches(track: TrackIdentity, title: String, artist: String, album: String, duration: Double) -> Bool {
         guard duration.isFinite, track.duration.isFinite, duration > 0, track.duration > 0,
-              abs(duration - track.duration) <= tolerance,
-              !title(track.title).isEmpty, title(track.title) == title(candidateTitle) else { return false }
-        let sourceArtist = normalized(track.artist), candidateArtist = normalized(artist)
-        guard !sourceArtist.isEmpty, !candidateArtist.isEmpty else { return false }
-        return sourceArtist == candidateArtist || normalized(primaryArtist(track.artist)) == normalized(primaryArtist(artist))
+              abs(duration - track.duration) <= 2.1, !artist.isEmpty, !track.artist.isEmpty else { return false }
+        let expectedAlbum = albumName(track.album)
+        guard expectedAlbum.isEmpty || expectedAlbum == albumName(album) else { return false }
+        let expected = credits(title: track.title, artist: track.artist)
+        return !expected.title.isEmpty && !expected.lead.isEmpty && expected == credits(title: title, artist: artist)
     }
     static func appleArtworkURL(_ text: String) -> URL? {
         guard let url = URL(string: text), url.scheme == "https", url.user == nil, url.password == nil,

@@ -7,6 +7,7 @@ final class PlayerRouter: @unchecked Sendable {
     private var denials: [PlayerSource: [String: Any]] = [:]
     private var previouslyPlaying: Set<PlayerSource> = []
     private var lastAutomaticSource: PlayerSource?
+    private var lastNativeSample: (source: PlayerSource, uptime: Double)?
     private var snapshotSequence: UInt64 = 0
     private let isRunning: (PlayerSource) -> Bool
     private let readNative: (PlayerSource) -> [String: Any]
@@ -25,8 +26,19 @@ final class PlayerRouter: @unchecked Sendable {
     }
     func reset() {
         retryAutomation()
-        previouslyPlaying.removeAll(); lastAutomaticSource = nil
+        previouslyPlaying.removeAll(); lastAutomaticSource = nil; lastNativeSample = nil
         LumaResetMusicBridge(); OruviResetSpotifyBridge()
+    }
+    func playerRestarted(_ source: PlayerSource) {
+        denials[source] = nil
+        previouslyPlaying.remove(source)
+        if lastNativeSample?.source == source { lastNativeSample = nil }
+        if lastAutomaticSource == source { lastAutomaticSource = nil }
+        switch source {
+        case .music: LumaResetMusicBridge()
+        case .spotify: OruviResetSpotifyBridge()
+        case .system: break
+        }
     }
     func retryAutomation() {
         denials.removeAll()
@@ -38,10 +50,10 @@ final class PlayerRouter: @unchecked Sendable {
         }
         if let denial = denials[source] { return denial }
         var value = readNative(source)
+        value["source"] = source.rawValue
         if value["status"] as? String == "ok", PlaybackSample(value) == nil {
             return ["status": "transition", "source": source.rawValue, "message": "Sincronizando canción…"]
         }
-        value["source"] = source.rawValue
         if value["status"] as? String == "denied" { denials[source] = value }
         return value
     }
@@ -70,6 +82,8 @@ final class PlayerRouter: @unchecked Sendable {
             if let source = PlayerSource(rawValue: system.bundleID), source != .system {
                 var value = native(source)
                 if value["status"] as? String == "ok" {
+                    lastNativeSample = (source, ProcessInfo.processInfo.systemUptime)
+                    lastAutomaticSource = source
                     let duration = (value["duration"] as? NSNumber)?.doubleValue ?? 0
                     if let artwork = system.artwork,
                        RecordingMatcher.normalized(value["title"] as? String ?? "") == RecordingMatcher.normalized(system.title),
@@ -83,11 +97,24 @@ final class PlayerRouter: @unchecked Sendable {
                 // Now Playing may still report a recording after its player stopped or quit.
                 // Keep the native result and check the other player before displaying anything.
                 switch value["status"] as? String {
-                case "stopped", "notRunning": inactiveSession = (source, value)
+                case "stopped", "notRunning":
+                    if lastNativeSample?.source == source { lastNativeSample = nil }
+                    inactiveSession = (source, value)
+                case "transition", "error":
+                    // Do not roll back to an older cached system track while Music
+                    // replaces the queue. A fresh system sample can take over if
+                    // the native bridge stays unavailable beyond the first retries.
+                    if let last = lastNativeSample, last.source == source,
+                       system.sampledAt < last.uptime || ProcessInfo.processInfo.systemUptime - last.uptime < 1.5 {
+                        return value
+                    }
                 default: break
                 }
             }
-            if inactiveSession == nil { return system.dictionary(at: ProcessInfo.processInfo.systemUptime) }
+            if inactiveSession == nil {
+                lastNativeSample = nil
+                return system.dictionary(at: ProcessInfo.processInfo.systemUptime)
+            }
         }
         // A missing/private API must never remove the existing native integrations.
         let tie = lastAutomaticSource ?? preferred
@@ -108,17 +135,20 @@ final class PlayerRouter: @unchecked Sendable {
                 previouslyPlaying.remove(candidate.source)
             }
         }
-        if let chosen, let result = results.first(where: { $0.0 == chosen }) { return result.1 }
+        if let chosen, let result = results.first(where: { $0.0 == chosen }) {
+            lastNativeSample = (chosen, ProcessInfo.processInfo.systemUptime)
+            return result.1
+        }
         for state in ["transition", "error", "stopped"] {
             if let result = results.first(where: { $0.1["status"] as? String == state }) { return result.1 }
         }
         return ["status": "notRunning"]
     }
     func command(_ command: String, position: Double, source: PlayerSource,
-                 preference: PlayerPreference, expectedTrackID: String, requireSameTrack: Bool = false,
+                 preference: PlayerPreference, expectedTrack: TrackIdentity, requireSameTrack: Bool = false,
                  isCurrent: () -> Bool = { true }) -> [String: Any] {
         guard isCurrent() else { return ["status": "transition"] }
-        let displayed = PlaybackCommandTarget(source: source, trackID: expectedTrackID)
+        let displayed = PlaybackCommandTarget(source: source, trackID: expectedTrack.id)
         if source == .system, preference == .automatic {
             // Now Playing commands are global. Validate the displayed item immediately
             // before dispatch, even when another tab uses the same browser.
@@ -131,8 +161,10 @@ final class PlayerRouter: @unchecked Sendable {
         let current = resolve(preference: preference, preferred: source, system: system)
         guard current["status"] as? String == "ok",
               let target = PlayerSource(rawValue: current["source"] as? String ?? "") else { return current }
-        guard displayed.matches(source: target, trackID: current["id"] as? String,
-                                requireSameTrack: command == "seek" || requireSameTrack) else {
+        let verifyTrack = command == "seek" || requireSameTrack
+        guard let sample = PlaybackSample(current),
+              displayed.matches(source: target, trackID: sample.track.id, requireSameTrack: verifyTrack),
+              !verifyTrack || PlaybackRecovery.sameRecording(expectedTrack, sample.track) else {
             return ["status": "transition", "message": "El contenido cambió. Vuelve a pulsar el control."]
         }
         guard isCurrent() else { return ["status": "transition"] }

@@ -76,8 +76,12 @@ enum LumaEnvironment {
         preferences.removePersistentDomain(forName: testDomain)
         try? FileManager.default.removeItem(at: supportDirectory)
     }
-    static func cacheName(_ track: TrackIdentity) -> String {
-        SHA256.hash(data: Data(track.cacheKey.utf8)).map { String(format: "%02x", $0) }.joined()
+    static func cacheName(_ track: TrackIdentity, legacy: Bool = false) -> String {
+        // Keep old user imports readable. Downloads from the earlier, looser
+        // album matcher must be verified again, even when their TTL is valid.
+        let fields = [track.sourceID, track.id, track.title, track.artist, track.album, String(track.duration.rounded())]
+        let key = legacy ? track.cacheKey : "v2:" + fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static func removeDownloadedCache(in directory: URL) -> Bool {
         let manager = FileManager.default

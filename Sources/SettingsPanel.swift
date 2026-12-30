@@ -161,7 +161,7 @@ struct SettingsPanel: View {
         }
         Section("Portada y letras automáticas") {
             Toggle("Recuperar portada del catálogo Apple cuando falte", isOn: $model.automaticArtwork)
-            Text("Se intenta primero la portada de Música y se reintenta si aún no está lista. Si falta, la búsqueda envía título y artista a Apple. La portada solo se asigna si coinciden la canción, el artista y la duración.")
+            Text("Si Música no tiene portada, Oruvi busca por título y artista en Apple. Comprueba la duración y el álbum cuando está disponible.")
                 .font(.caption).foregroundStyle(.secondary)
             if !model.artworkStatus.isEmpty { caption(model.artworkStatus) }
             if !model.lyricSource.isEmpty { caption(model.lyricSource) }
@@ -176,7 +176,7 @@ struct SettingsPanel: View {
                 Slider(value: $model.lyricOffset, in: -2...2, step: 0.05).accessibilityLabel("Ajuste de sincronía")
                 Text(String(format: "%+.2f s", model.lyricOffset)).monospacedDigit().frame(width: 65)
             }
-            Text("Un valor positivo adelanta la letra. Ajusta también la latencia de Bluetooth o AirPlay; no se puede garantizar desfase cero.")
+            Text("Si la letra va tarde, mueve el control a la derecha. Si se adelanta, muévelo a la izquierda.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

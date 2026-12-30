@@ -1,6 +1,6 @@
 #import "MusicBridge.h"
 #import <AppKit/AppKit.h>
-#import <ScriptingBridge/ScriptingBridge.h>
+#import "PlayerBridge.h"
 
 // Narrow interface from Music's public scripting dictionary. No private media APIs.
 @interface LumaMusicArtwork : SBObject
@@ -25,31 +25,15 @@
 - (void)nextTrack;
 - (void)previousTrack;
 @end
-@interface LumaBridgeState : NSObject <SBApplicationDelegate>
-@property (strong) LumaMusicApplication *app;
-@property (strong) NSError *error;
-@property double optionsReadAt;
-@property (copy) NSDictionary *options;
-@end
-@implementation LumaBridgeState
-- (instancetype)init {
-    if ((self = [super init])) {
-        self.app = (LumaMusicApplication *)[[SBApplication alloc] initWithBundleIdentifier:@"com.apple.Music"];
-        self.app.delegate = self;
-        self.app.timeout = 45; // 0.75 s per Apple Event; fail early instead of queuing indefinitely.
-    }
-    return self;
-}
-- (id)eventDidFail:(const AppleEvent *)event withError:(NSError *)error { self.error = error; return nil; }
-@end
+typedef OruviPlayerBridge<LumaMusicApplication *> LumaBridgeState;
 static LumaBridgeState *PlaybackBridge(void) {
     static LumaBridgeState *bridge; static dispatch_once_t once;
-    dispatch_once(&once, ^{ bridge = [LumaBridgeState new]; }); return bridge;
+    dispatch_once(&once, ^{ bridge = [OruviPlayerBridge new]; }); return bridge;
 }
 static LumaBridgeState *ArtworkBridge(void) {
     // Separate application proxy and queue: a cover timeout cannot stall the playback clock.
     static LumaBridgeState *bridge; static dispatch_once_t once;
-    dispatch_once(&once, ^{ bridge = [LumaBridgeState new]; }); return bridge;
+    dispatch_once(&once, ^{ bridge = [OruviPlayerBridge new]; }); return bridge;
 }
 static NSString *Text(id value) { return [value isKindOfClass:NSString.class] ? value : @""; }
 static NSString *Identity(NSString *identifier, NSString *title) {
@@ -62,8 +46,8 @@ static NSDictionary *Failure(LumaBridgeState *bridge) {
 }
 NSDictionary<NSString *, id> *LumaReadMusicSnapshot(void) {
     @autoreleasepool {
-        LumaBridgeState *bridge = PlaybackBridge(); bridge.error = nil;
-        if (![bridge.app isRunning]) return @{ @"status": @"notRunning" };
+        LumaBridgeState *bridge = PlaybackBridge();
+        if (![bridge connectToRunningPlayer:@"com.apple.Music"]) return @{ @"status": @"notRunning" };
         @try {
             NSInteger state = bridge.app.playerState;
             if (bridge.error) return Failure(bridge);
@@ -107,6 +91,10 @@ NSDictionary<NSString *, id> *LumaReadMusicSnapshot(void) {
             if (bridge.error) return Failure(bridge);
             NSString *endID = Text(current.persistentID);
             if (bridge.error) return Failure(bridge);
+            if (!identifier.length || [identifier isEqualToString:@"0000000000000000"]) {
+                if (![artist isEqualToString:Text(current.artist)] || ![album isEqualToString:Text(current.album)])
+                    return bridge.error ? Failure(bridge) : @{ @"status": @"transition" };
+            }
             NSInteger endState = bridge.app.playerState;
             if (bridge.error) return Failure(bridge);
             if (![title isEqualToString:endTitle] || ![identifier isEqualToString:endID] || endState != state)
@@ -123,8 +111,8 @@ NSDictionary<NSString *, id> *LumaReadMusicSnapshot(void) {
 }
 NSDictionary<NSString *, id> *LumaMusicCommand(NSString *command, double position, BOOL checkPlayerState) {
     @autoreleasepool {
-        LumaBridgeState *bridge = PlaybackBridge(); bridge.error = nil;
-        if (![bridge.app isRunning]) return @{ @"status": @"notRunning" };
+        LumaBridgeState *bridge = PlaybackBridge();
+        if (![bridge connectToRunningPlayer:@"com.apple.Music"]) return @{ @"status": @"notRunning" };
         @try {
             if (checkPlayerState) {
                 NSInteger state = bridge.app.playerState;
@@ -157,20 +145,24 @@ static NSData *ArtworkBytes(id raw) {
     else if ([raw isKindOfClass:NSImage.class]) data = [(NSImage *)raw TIFFRepresentation];
     return data.length > 0 && data.length <= 8 * 1024 * 1024 ? data : nil;
 }
-NSData *LumaReadMusicArtwork(NSString *expectedID, NSString *expectedTitle, NSString *expectedAlbum,
-                             BOOL (^isCancelled)(void)) {
+static BOOL MatchesArtworkOwner(LumaMusicTrack *track, LumaBridgeState *bridge, NSString *expectedID,
+                                NSString *title, NSString *artist, NSString *album, double duration) {
+    if (!track || bridge.error || ![Text(track.name) isEqualToString:title]) return NO;
+    if (bridge.error || ![Identity(Text(track.persistentID), title) isEqualToString:expectedID]) return NO;
+    if (bridge.error || ![Text(track.artist) isEqualToString:artist]) return NO;
+    if (bridge.error || ![Text(track.album) isEqualToString:album]) return NO;
+    return !bridge.error && (duration == 0 || fabs(track.duration - duration) <= 0.5) && !bridge.error;
+}
+NSData *LumaReadMusicArtwork(NSString *expectedID, NSString *expectedTitle, NSString *expectedArtist,
+                             NSString *expectedAlbum, double expectedDuration, BOOL (^isCancelled)(void)) {
     @autoreleasepool {
         if (isCancelled()) return nil;
-        LumaBridgeState *bridge = ArtworkBridge(); bridge.error = nil;
-        if (![bridge.app isRunning]) return nil;
+        LumaBridgeState *bridge = ArtworkBridge();
+        if (![bridge connectToRunningPlayer:@"com.apple.Music"]) return nil;
         @try {
             LumaMusicTrack *track = [bridge.app.currentTrack get];
-            if (bridge.error || !track || isCancelled()) return nil;
-            NSString *title = Text(track.name);
-            if (bridge.error || ![title isEqualToString:expectedTitle]) return nil;
-            NSString *identifier = Identity(Text(track.persistentID), title);
-            if (bridge.error || ![identifier isEqualToString:expectedID]) return nil;
-            if (![Text(track.album) isEqualToString:expectedAlbum] || bridge.error || isCancelled()) return nil;
+            if (isCancelled() || !MatchesArtworkOwner(track, bridge, expectedID, expectedTitle, expectedArtist,
+                                                       expectedAlbum, expectedDuration) || isCancelled()) return nil;
             SBElementArray *artworks = [track artworks];
             if (bridge.error || artworks.count == 0 || isCancelled()) return nil;
             LumaMusicArtwork *artwork = [artworks objectAtIndex:0];
@@ -180,16 +172,9 @@ NSData *LumaReadMusicArtwork(NSString *expectedID, NSString *expectedTitle, NSSt
             if (!data) data = ArtworkBytes(artwork.data);
             if (!data || bridge.error || isCancelled()) return nil;
             LumaMusicTrack *current = [bridge.app.currentTrack get];
-            NSString *currentTitle = Text(current.name);
-            NSString *currentID = Identity(Text(current.persistentID), currentTitle);
-            return !bridge.error && !isCancelled() && [currentID isEqualToString:expectedID] &&
-                [currentTitle isEqualToString:expectedTitle] ? data : nil;
+            return !isCancelled() && MatchesArtworkOwner(current, bridge, expectedID, expectedTitle, expectedArtist,
+                                                         expectedAlbum, expectedDuration) ? data : nil;
         } @catch (NSException *exception) { return nil; }
     }
 }
-void LumaResetMusicBridge(void) { PlaybackBridge().error = nil; PlaybackBridge().options = nil; PlaybackBridge().optionsReadAt = 0; }
-BOOL LumaValidateMusicBindings(void) {
-    LumaMusicApplication *app = PlaybackBridge().app;
-    return app != nil && [app respondsToSelector:@selector(playerState)] && [app respondsToSelector:@selector(playerPosition)] &&
-           [app respondsToSelector:@selector(currentTrack)] && [app respondsToSelector:@selector(playpause)] && [app respondsToSelector:@selector(nextTrack)];
-}
+void LumaResetMusicBridge(void) { [PlaybackBridge() reset]; }

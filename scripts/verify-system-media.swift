@@ -55,6 +55,34 @@ import Foundation
         changed["artworkData"] = "not base64"
         check(SystemMediaSnapshot(payload: changed, uptime: 20, epoch: 1002)!.artwork == nil, "Corrupt artwork rejected")
         check(SystemMediaSnapshot(payload: [:], uptime: 20, epoch: 1002) == nil, "Empty session clears content")
+        var stream = SystemMediaStream()
+        check(stream.apply(base, diff: true, uptime: 20, epoch: 1002) == nil, "A delta cannot bootstrap an item")
+        var full = base
+        full["artworkData"] = "AQID"
+        var partial = full
+        partial["playing"] = nil
+        check(stream.apply(partial, diff: false, uptime: 19, epoch: 1001) == nil &&
+              stream.apply(["playing": true], diff: true, uptime: 20, epoch: 1002)?.artwork == Data([1, 2, 3]),
+              "Artwork received before the first player state survives until the session is complete")
+        let initial = stream.apply(full, diff: false, uptime: 20, epoch: 1002)
+        let correction = stream.apply(["prohibitsSkip": true], diff: true, uptime: 75, epoch: 1057)
+        check(initial?.artwork == Data([1, 2, 3]) && correction?.artwork == initial?.artwork &&
+              correction?.elapsed == 67 && correction?.prohibitsSkip == true,
+              "A metadata-only delta preserves the decoded cover and the monotonic playback clock")
+        let seek = stream.apply(["elapsedTimeMicros": 3_000_000], diff: true, uptime: 76, epoch: 1058)
+        check(seek?.elapsed == 3, "A seek cannot inherit an old wall clock timestamp")
+        let paused = stream.apply(["playing": false], diff: true, uptime: 77, epoch: 1059)
+        let resumed = stream.apply(["playing": true], diff: true, uptime: 95, epoch: 1077)
+        check(paused?.elapsed == 4 && resumed?.elapsed == 4, "A pause delta freezes the last confirmed clock")
+        let removed = stream.apply(["artworkData": NSNull()], diff: true, uptime: 96, epoch: 1078)
+        check(removed?.artwork == nil && removed?.title == sample.title, "Explicit null removes only the affected field")
+        _ = stream.apply(["artworkData": "AQID"], diff: true, uptime: 97, epoch: 1079)
+        let different = stream.apply(["contentItemIdentifier": "next"], diff: true, uptime: 98, epoch: 1080)
+        check(different?.artwork == nil && different?.elapsed == 0, "A reused title with a new item ID drops stale media")
+        _ = stream.apply(full, diff: false, uptime: 99, epoch: 1081)
+        check(stream.apply([:], diff: false, uptime: 100, epoch: 1082) == nil &&
+              stream.apply(["playing": true], diff: true, uptime: 101, epoch: 1083) == nil,
+              "No patch can resurrect the media of a closed session")
         for invalid in ["", "../../file", "https://example.com", "app\ncommand", "no-dot"] {
             check(!SystemMediaSnapshot.validBundleID(invalid), "Invalid bundle ID rejected")
         }
@@ -92,7 +120,8 @@ import Foundation
             return child(#"""
             printf '%s\n' 'malformed frame' \
             '{"type":"data","diff":false,"payload":{"bundleIdentifier":"com.example.Player","title":"Starting","playing":true}}' \
-            '{"type":"data","diff":false,"payload":{"bundleIdentifier":"com.example.Player","title":"Recovered","playing":true}}'
+            '{"type":"data","diff":false,"payload":{"bundleIdentifier":"com.example.Player","title":"Recovered","playing":true,"artworkData":"AQID"}}' \
+            '{"type":"data","diff":true,"payload":{"playing":false,"elapsedTimeMicros":4000000}}'
             exec /bin/sleep 10
             """#)
         }
@@ -107,8 +136,10 @@ import Foundation
         check(secondAttempt.wait(timeout: .now() + 0.3) == .timedOut, "A failed helper is not restarted in a tight loop")
         check(secondAttempt.wait(timeout: .now() + 5) == .success, "An unexpected helper exit restarts the stream")
         let until = ContinuousClock.now + .seconds(3)
-        while bridge.current?.title != "Recovered" && ContinuousClock.now < until { Thread.sleep(forTimeInterval: 0.01) }
+        while bridge.current?.playing != false && ContinuousClock.now < until { Thread.sleep(forTimeInterval: 0.01) }
         check(bridge.current?.title == "Recovered", "A valid event survives a preceding malformed frame")
+        check(bridge.current?.artwork == Data([1, 2, 3]) && bridge.current?.elapsed == 4 && bridge.current?.playing == false,
+              "The actual subprocess reader applies an incremental pause without losing the artwork or title")
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         check(notification.wait(timeout: .now()) == .success && notification.wait(timeout: .now()) == .timedOut,
               "A burst of meaningful events queues only one main-thread notification")

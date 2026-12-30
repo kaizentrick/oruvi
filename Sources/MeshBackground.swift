@@ -41,13 +41,16 @@ struct SmoothMesh: View, Animatable {
     init(palette: [RGB], framesPerSecond: Double, light: Bool) {
         vector = PaletteVector(palette); self.framesPerSecond = framesPerSecond; self.light = light
     }
-    var body: some View {
+    private var stops: [Color] {
         let colors = vector.colors
-        let stops = [colors[0], colors[1], colors[0], colors[3], colors[2], colors[1], colors[0], colors[3], colors[0]]
+        return [colors[0], colors[1], colors[0], colors[3], colors[2], colors[1], colors[0], colors[3], colors[0]]
+    }
+    var body: some View {
         Group {
             if framesPerSecond > 0, let metal = AnimatedMesh.Resources.shared {
                 AnimatedMesh(resources: metal, palette: vector.values, framesPerSecond: Int(framesPerSecond))
             } else if framesPerSecond > 0 {
+                let stops = self.stops
                 TimelineView(.animation(minimumInterval: 1 / framesPerSecond)) { _ in
                     MeshGradient(width: 3, height: 3, points: MeshMotion().points, colors: stops)
                 }

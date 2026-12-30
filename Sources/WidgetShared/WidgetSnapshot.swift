@@ -17,6 +17,18 @@ enum WidgetPlaybackState: String, Codable, Sendable {
     case ready, idle, disconnected, sleeping, closed, unavailable, stale
 }
 
+enum WidgetAppearance: String, CaseIterable, Sendable {
+    case palette, artwork, neutral
+
+    var title: String {
+        switch self {
+        case .palette: return "Color"
+        case .artwork: return "Portada"
+        case .neutral: return "Neutro"
+        }
+    }
+}
+
 /// A single current presentation, never a listening history. Keep schema 1 so
 /// an installed 0.10.0 widget can read an existing ready snapshot during update.
 struct WidgetSnapshot: Codable, Equatable, Sendable {
@@ -30,6 +42,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     var title = "Conectar Oruvi"
     var artist = "Conecta el reproductor en los ajustes de Oruvi."
     var sourceName = ""
+    var album: String?
+    var appearance: String?
     var playing = false
     var canSkip = true
     var artwork: Data?
@@ -40,6 +54,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     static let maximumAge: TimeInterval = 3600
 
     var canControl: Bool { state == .ready && !trackID.isEmpty && !session.isEmpty }
+    var backgroundStyle: WidgetAppearance { appearance.flatMap(WidgetAppearance.init(rawValue:)) ?? .palette }
     var displaySourceName: String {
         let legacyPrefix = "Automático · "
         guard state == .ready, sourceName != "Automático" else { return "" }
@@ -49,7 +64,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         schema == 1 && generatedAt.timeIntervalSince1970.isFinite &&
         now.timeIntervalSince(generatedAt) >= -60 && now.timeIntervalSince(generatedAt) <= Self.maximumAge &&
         ["automatic", "music", "spotify"].contains(preference) &&
-        [session, trackID, sourceID, title, artist, sourceName, message].allSatisfy { $0.utf8.count <= 4096 } &&
+        [session, trackID, sourceID, title, artist, sourceName, album ?? "", message].allSatisfy { $0.utf8.count <= 4096 } &&
+        (appearance?.utf8.count ?? 0) <= 32 &&
         (artwork?.count ?? 0) <= Self.maximumArtworkBytes &&
         (artworkPalette.map { $0.count == 4 && $0.allSatisfy { $0 <= 0xFFFFFF } } ?? true)
     }

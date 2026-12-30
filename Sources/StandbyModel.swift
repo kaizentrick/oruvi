@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import Observation
-import ImageIO
 import IOKit.ps
 import IOKit.pwr_mgt
 import os
@@ -30,7 +29,10 @@ enum LayoutMode: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class StandbyModel {
     static let shared = StandbyModel()
-    var track = TrackIdentity.empty
+    var track = TrackIdentity.empty {
+        didSet { if track != oldValue { recordingSession = UUID().uuidString } }
+    }
+    @ObservationIgnored private(set) var recordingSession = UUID().uuidString
     var anchor = PlaybackAnchor() {
         didSet {
             if anchor.playing != oldValue.playing { playbackIsPlaying = anchor.playing }
@@ -38,7 +40,6 @@ final class StandbyModel {
     }
     private(set) var playbackIsPlaying = false
     var artwork: NSImage?
-    var artworkLink: URL?
     var artworkStatus = ""
     private(set) var cacheClearStatus = ""
     private(set) var isClearingDownloadCache = false
@@ -99,8 +100,23 @@ final class StandbyModel {
     }
     private(set) var activeSystemBundleID = ""
     @ObservationIgnored private var systemArtworkData: Data?
+    @ObservationIgnored private var systemArtworkOrigin = ArtworkOrigin<Data>()
+    @ObservationIgnored private var spotifyArtworkOrigin = ArtworkOrigin<String>()
     @ObservationIgnored private var appliedSystemArtwork: Data?
-    @ObservationIgnored private var retainedArtwork: (track: TrackIdentity, image: NSImage, palette: [RGB], link: URL?, systemData: Data?, spotifyURL: String?)?
+    @ObservationIgnored private var musicPixels = ArtworkOrigin<[UInt8]>()
+    private enum ArtworkSource {
+        case player(Data), music, spotify(String), catalog
+
+        var status: String {
+            switch self {
+            case .player: return "Portada del reproductor"
+            case .music: return "Portada de Música"
+            case .spotify: return "Portada de Spotify"
+            case .catalog: return "Portada · catálogo Apple"
+            }
+        }
+    }
+    @ObservationIgnored private var retainedArtwork: (track: TrackIdentity, cover: DecodedArtwork, source: ArtworkSource)?
     var notchVisible = false
     var notchMusicVisible = false {
         didSet {
@@ -203,7 +219,16 @@ final class StandbyModel {
         didSet { prefs.set(energyMode.rawValue, forKey: "energyMode"); policyChanged() }
     }
     var automaticLyrics = true {
-        didSet { prefs.set(automaticLyrics, forKey: "automaticLyrics"); fetchLyrics() }
+        didSet {
+            guard oldValue != automaticLyrics else { return }
+            prefs.set(automaticLyrics, forKey: "automaticLyrics")
+            guard !demoMode else { return }
+            stopLyricsUpdates()
+            lines = []; activeLine = nil; lyricSource = ""
+            lyricsRetryAt = 0
+            lyricsAvailability = automaticLyrics ? .idle : .disabled
+            fetchLyrics()
+        }
     }
     var automaticArtwork = true {
         didSet {
@@ -280,7 +305,7 @@ final class StandbyModel {
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var lastPlaybackReadStartedAt = -Double.infinity
     @ObservationIgnored private var pendingMusicHint = false
-    @ObservationIgnored private var lastMusicHint: Double = 0
+    @ObservationIgnored private var musicHintTimer: Timer?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var lyricsRetryAt = 0.0
     @ObservationIgnored private var artworkRetryAt = 0.0
@@ -388,9 +413,8 @@ final class StandbyModel {
     private func installObservers() {
         let workspace = NSWorkspace.shared.notificationCenter, standard = NotificationCenter.default
         observe(standard, .oruviSystemMediaChanged) { [weak self] in
-            guard let self, self.connected, self.needsPlayback, !self.demoMode,
-                  self.effectivePlayerPreference == .automatic else { return }
-            if self.reading { self.pendingMusicHint = true } else { self.readMusic() }
+            guard self?.effectivePlayerPreference == .automatic else { return }
+            self?.playbackHint()
         }
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
             observe(standard, name) { [weak self] in self?.refreshVisibility() }
@@ -419,13 +443,10 @@ final class StandbyModel {
         observe(standard, .NSProcessInfoPowerStateDidChange) { [weak self] in self?.refreshPower() }
         observe(standard, ProcessInfo.thermalStateDidChangeNotification) { [weak self] in self?.refreshPower() }
         for name in ["com.apple.Music.playerInfo", "com.apple.iTunes.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
-            // Best-effort notification hints. Public Apple Events remain the source of truth.
-            observe(DistributedNotificationCenter.default(), Notification.Name(name)) { [weak self] in
-                guard let self, self.connected, self.needsPlayback, !self.demoMode else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                guard now - self.lastMusicHint >= 0.25 else { return }
-                self.lastMusicHint = now
-                if self.reading { self.pendingMusicHint = true } else { self.readMusic() }
+            let source: PlayerSource = name.hasPrefix("com.spotify.") ? .spotify : .music
+            observe(distributed, Notification.Name(name)) { [weak self] in
+                if let selected = self?.effectivePlayerPreference.source, selected != source { return }
+                self?.playbackHint()
             }
         }
         if let source = IOPSNotificationCreateRunLoopSource({ context in
@@ -435,6 +456,21 @@ final class StandbyModel {
         }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() {
             powerSource = source; CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
+    }
+    // Sample at the trailing edge of a short burst, including the last change.
+    // Never read metadata from an untrusted distributed notification.
+    private func playbackHint() {
+        guard connected, needsPlayback, !demoMode, allowsPlaybackReads else { return }
+        if reading { pendingMusicHint = true; return }
+        guard musicHintTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.10, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.musicHintTimer = nil
+                self?.readMusic()
+            }
+        }
+        musicHintTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
     func setSuspended(_ suspended: Bool, source: SessionSuspension) {
         if suspended { suspensionSources.insert(source) } else { suspensionSources.remove(source) }
@@ -457,6 +493,7 @@ final class StandbyModel {
         if let explicit = effectivePlayerPreference.source, explicit != source { return }
         // Discard any queued sample from before the process started or stopped.
         invalidatePlaybackRequests()
+        musicQueue.async { [playerRouter] in playerRouter.playerRestarted(source) }
         if reading { pendingMusicHint = true } else { readMusic() }
     }
     func refreshPower() {
@@ -505,6 +542,7 @@ final class StandbyModel {
         invalidatePlaybackRequests()
         playbackReadMilliseconds = nil
         pendingMusicHint = false
+        musicHintTimer?.invalidate(); musicHintTimer = nil
         pollTimer?.invalidate(); pollTimer = nil
     }
     private func updateDisplayAssertion() {
@@ -545,11 +583,14 @@ final class StandbyModel {
         connected = false; demoMode = false
         prefs.set(false, forKey: playbackSurface.enabledKey)
         retainedArtwork = nil
+        systemArtworkOrigin = ArtworkOrigin()
+        spotifyArtworkOrigin = ArtworkOrigin()
+        musicPixels = ArtworkOrigin()
         clearTrack(); isResynchronizing = false; connectionStatus = "Música desconectada"
     }
     private func clearTrack() {
         lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
-        track = .empty; anchor = PlaybackAnchor(); artwork = nil; artworkLink = nil; palette = RGB.aurora
+        track = .empty; anchor = PlaybackAnchor(); artwork = nil; palette = RGB.aurora
         playbackReadMilliseconds = nil
         playerArtworkURL = ""; activeSystemBundleID = ""; systemArtworkData = nil; systemProhibitsSkip = false
         appliedSystemArtwork = nil
@@ -559,8 +600,9 @@ final class StandbyModel {
         playbackOptionsAvailable = false; shuffleEnabled = false; repeatMode = 0
         cancelCueTimer()
     }
-    private func readMusic() {
+    private func readMusic(followUp: Bool = false) {
         guard allowsPlaybackReads, connected, needsPlayback, !reading, !demoMode else { return }
+        musicHintTimer?.invalidate(); musicHintTimer = nil
         lastPlaybackReadStartedAt = ProcessInfo.processInfo.systemUptime
         reading = true; pollTimer?.invalidate(); pollTimer = nil
         let session = generation, preference = effectivePlayerPreference, preferred = activePlayer
@@ -569,14 +611,14 @@ final class StandbyModel {
                 ? playerRouter.snapshot(preference: preference, preferred: preferred) : nil
             DispatchQueue.main.async {
                 guard let self else { return }; self.reading = false
-                guard let snapshot, session == self.generation, self.connected, self.needsPlayback else {
-                    if self.connected && self.needsPlayback && self.pendingMusicHint {
-                        self.pendingMusicHint = false; self.readMusic()
-                    } else { self.schedulePoll() }
-                    return
+                let pending = self.pendingMusicHint
+                self.pendingMusicHint = false
+                // Superseded reads should not start a download. Under a continuous
+                // stream of changes, allow one follow-up to make forward progress.
+                if let snapshot, session == self.generation, self.connected, self.needsPlayback, !pending || followUp {
+                    self.apply(snapshot)
                 }
-                self.apply(snapshot)
-                if self.pendingMusicHint { self.pendingMusicHint = false; self.readMusic() } else { self.schedulePoll() }
+                if pending { self.readMusic(followUp: !followUp) } else { self.schedulePoll() }
             }
         }
     }
@@ -605,7 +647,7 @@ final class StandbyModel {
             return connectionStatus
         }
         if status == "stopped" {
-            if recovery.observeStopped() {
+            if !hasTrack || recovery.observeStopped() {
                 clearTrack(); recovery.succeed(at: ProcessInfo.processInfo.systemUptime); isResynchronizing = false
                 connectionStatus = "Elige una canción en tu reproductor"
             } else {
@@ -625,31 +667,29 @@ final class StandbyModel {
             updateCue()
             return connectionStatus
         }
-        guard let sample = PlaybackSample(snapshot),
-              let source = PlayerSource(rawValue: snapshot["source"] as? String ?? "") else {
+        guard let sample = PlaybackSample(snapshot), let source = PlayerSource(rawValue: sample.track.sourceID) else {
             playbackReadMilliseconds = nil
             recovery.fail(); isResynchronizing = true
             connectionStatus = "Sincronizando canción…"
             return connectionStatus
         }
-        let next = TrackIdentity(id: sample.id, title: snapshot["title"] as? String ?? "Sin título",
-                                 artist: snapshot["artist"] as? String ?? "", album: snapshot["album"] as? String ?? "",
-                                 duration: sample.duration, sourceID: source.rawValue)
-        let changed = activePlayer != source || !PlaybackRecovery.sameRecording(track, next)
+        let next = sample.track
+        let changed = !PlaybackRecovery.sameRecording(track, next)
         // Never clear a valid song for a corrupt/incomplete playback sample.
-        activePlayer = source; lastSurfacePlayers[playbackSurface] = source
+        if activePlayer != source { activePlayer = source }
+        if lastSurfacePlayers[playbackSurface] != source { lastSurfacePlayers[playbackSurface] = source }
         if changed {
             lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
             lyricsRetryAt = 0; artworkRetryAt = 0; appleArtworkRetryAt = 0
-            track = next; artwork = nil; artworkLink = nil
+            track = next; artwork = nil
             appliedSystemArtwork = nil
             lyricsAvailability = .idle
             artworkStatus = ""
-            if let retainedArtwork, PlaybackRecovery.sameRecording(retainedArtwork.track, next),
-               retainedArtwork.track.sourceID == next.sourceID {
-                artwork = retainedArtwork.image; artworkLink = retainedArtwork.link
-                appliedSystemArtwork = retainedArtwork.systemData
-                setPalette(retainedArtwork.palette)
+            if let retainedArtwork, PlaybackRecovery.sameRecording(retainedArtwork.track, next) {
+                artwork = retainedArtwork.cover.image
+                artworkStatus = retainedArtwork.source.status
+                if case .player(let data) = retainedArtwork.source { appliedSystemArtwork = data }
+                setPalette(retainedArtwork.cover.palette)
             } else {
                 setPalette(RGB.fallback(for: next))
             }
@@ -658,19 +698,18 @@ final class StandbyModel {
         }
         activeSystemBundleID = snapshot["systemBundleID"] as? String ?? ""
         systemProhibitsSkip = source == .system && ((snapshot["systemProhibitsSkip"] as? NSNumber)?.boolValue ?? false)
-        let nextSystemArtwork = snapshot["systemArtwork"] as? Data
-        let nextArtworkURL = snapshot["artworkURL"] as? String ?? ""
+        let nextSystemArtwork = systemArtworkOrigin.accept(snapshot["systemArtwork"] as? Data, for: track)
         let newSystemArtwork = nextSystemArtwork.map { $0 != systemArtworkData } ?? false
         if changed { playerArtworkURL = "" }
-        let newArtworkURL = source == .spotify && playerArtworkURL != nextArtworkURL
-            && ArtworkURLPolicy.spotify(nextArtworkURL) != nil
-        if newArtworkURL { playerArtworkURL = nextArtworkURL }
+        var newArtworkURL = false
+        if source == .spotify, let url = snapshot["artworkURL"] as? String, url != playerArtworkURL,
+           ArtworkURLPolicy.spotify(url) != nil, spotifyArtworkOrigin.accept(url, for: track) != nil {
+            playerArtworkURL = url
+            newArtworkURL = true
+        }
         if newSystemArtwork || (newArtworkURL && needsSpotifyCover) {
-            artworkTask?.cancel(); artworkTask = nil; artworkRetryAt = 0
-            if let nextSystemArtwork, nextSystemArtwork == retainedArtwork?.systemData,
-               let artwork, artwork === retainedArtwork?.image {
-                artworkStatus = "Portada del reproductor"
-            }
+            cancelPendingArtwork()
+            artworkRetryAt = 0
         }
         if changed || nextSystemArtwork != nil { systemArtworkData = nextSystemArtwork }
         if let shuffle = snapshot["shuffle"] as? NSNumber, let repeated = snapshot["repeatMode"] as? NSNumber {
@@ -681,7 +720,10 @@ final class StandbyModel {
         let reportedRate = (snapshot["playbackRate"] as? NSNumber)?.doubleValue ?? 1
         let rate = SafePreference.number(reportedRate, range: 0...16, fallback: 1)
         // Keep TrackIdentity stable for lyrics and artwork, but use the newest duration for transport.
-        anchor = PlaybackAnchor(position: adjusted, uptime: sample.uptime, duration: next.duration, playing: sample.playing, rate: rate)
+        if changed || anchor.playing != sample.playing || anchor.rate != rate || anchor.duration != next.duration ||
+            adjusted != anchor.value(at: sample.uptime) {
+            anchor = PlaybackAnchor(position: adjusted, uptime: sample.uptime, duration: next.duration, playing: sample.playing, rate: rate)
+        }
         recovery.succeed(at: sample.uptime)
         if isResynchronizing { isResynchronizing = false }
         let readDuration = (snapshot["playbackReadDuration"] as? NSNumber)?.doubleValue
@@ -698,8 +740,15 @@ final class StandbyModel {
         return ""
     }
     private var playbackPollInterval: TimeInterval {
-        let normalInterval = policy.visible ? (policy.pollingInterval(playing: anchor.playing) ?? 5) : (anchor.playing ? (onBattery ? 5.0 : 3.0) : 8.0)
-        return recovery.waiting ? max(policy.visible ? 0.25 : 1.0, recovery.retryInterval) : normalInterval
+        if recovery.waiting { return max(policy.visible ? 0.25 : 0.5, recovery.retryInterval) }
+        if policy.visible { return policy.pollingInterval(playing: anchor.playing) ?? 5 }
+        // Change notifications still wake us immediately. The timer is a safety
+        // net for missing notifications, especially near the end of a track.
+        guard anchor.playing else { return 20 }
+        let interval: Double = onBattery || lowPower ? 6 : 4
+        guard anchor.duration > 0 else { return interval }
+        return min(interval, anchor.delay(until: anchor.duration, at: ProcessInfo.processInfo.systemUptime)
+                   .map { max(1, $0 + 0.15) } ?? interval)
     }
     private func schedulePoll() {
         guard !LumaEnvironment.isTesting, connected, !demoMode, !reading, needsPlayback else { return }
@@ -707,7 +756,7 @@ final class StandbyModel {
         pollTimer?.invalidate()
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.readMusic() } }
         scheduledPollInterval = interval
-        timer.tolerance = 0.1; pollTimer = timer; RunLoop.main.add(timer, forMode: .common)
+        timer.tolerance = min(interval * 0.1, 1); pollTimer = timer; RunLoop.main.add(timer, forMode: .common)
     }
     func control(_ command: String, position: Double = 0) {
         guard !sessionSuspended, hasTrack, position.isFinite else { return }
@@ -725,10 +774,10 @@ final class StandbyModel {
         }
         guard connected else { return }
         let session = generation, source = activePlayer
-        let preference = effectivePlayerPreference, expectedTrackID = track.id
+        let preference = effectivePlayerPreference, expectedTrack = track
         musicQueue.async { [weak self, playerRouter, playbackGeneration] in
             let result = playerRouter.command(command, position: target, source: source, preference: preference,
-                                              expectedTrackID: expectedTrackID) { playbackGeneration.withLock { $0 == session } }
+                                              expectedTrack: expectedTrack) { playbackGeneration.withLock { $0 == session } }
             DispatchQueue.main.async {
                 guard let self, session == self.generation, self.connected else { return }
                 if result["status"] as? String != "ok" {
@@ -753,11 +802,11 @@ final class StandbyModel {
             return "El contenido cambió. Vuelve a pulsar el control."
         }
         if command != "toggle" && !canSkip { return "Este contenido no permite saltar." }
-        let session = generation, source = activePlayer, selection = effectivePlayerPreference, queue = musicQueue
+        let session = generation, source = activePlayer, selection = effectivePlayerPreference, queue = musicQueue, expectedTrack = track
         let result: ([String: Any], [String: Any])? = await withCheckedContinuation { continuation in
             queue.async { [playerRouter, playbackGeneration] in
                 let commandResult = playerRouter.command(command, position: 0, source: source,
-                    preference: selection, expectedTrackID: expectedTrackID, requireSameTrack: true) {
+                    preference: selection, expectedTrack: expectedTrack, requireSameTrack: true) {
                         playbackGeneration.withLock { $0 == session }
                     }
                 if commandResult["status"] as? String == "ok" {
@@ -852,8 +901,12 @@ final class StandbyModel {
     }
     private var needsSpotifyCover: Bool {
         guard activePlayer == .spotify, !playerArtworkURL.isEmpty else { return false }
-        guard let artwork, let retainedArtwork, artwork === retainedArtwork.image else { return true }
-        return retainedArtwork.systemData == nil && retainedArtwork.spotifyURL != playerArtworkURL
+        guard let artwork, let retainedArtwork, artwork === retainedArtwork.cover.image else { return true }
+        switch retainedArtwork.source {
+        case .player: return false
+        case .spotify(let url): return url != playerArtworkURL
+        default: return true
+        }
     }
 
     func fetchArtwork() {
@@ -868,14 +921,18 @@ final class StandbyModel {
         artworkTask = Task { [weak self, artworkRepository] in
             guard !Task.isCancelled else { return }
             if let embedded {
-                let decoded = await Task.detached(priority: .utility) { Self.decodeArtwork(embedded) }.value
+                let decoded = await Task.detached(priority: .utility) { DecodedArtwork(embedded) }.value
                 guard !Task.isCancelled, let self, self.track == identity, self.needsPlayback else { return }
                 self.appliedSystemArtwork = embedded
-                if let decoded {
-                    self.setArtwork(decoded, systemData: embedded)
-                    self.artworkStatus = "Portada del reproductor"; self.artworkTask = nil; return
+                if let decoded, source != .music || self.musicPixels.accept(decoded.sample, for: identity) != nil {
+                    self.setArtwork(decoded, from: .player(embedded))
+                    return
                 }
-                if self.artwork != nil && !self.needsSpotifyCover { self.artworkTask = nil; return }
+                if self.artwork != nil && !self.needsSpotifyCover {
+                    self.artworkStatus = self.retainedArtwork?.source.status ?? ""
+                    self.artworkTask = nil
+                    return
+                }
             }
             if source == .system || (source == .spotify && artworkURL.isEmpty) {
                 self?.artworkStatus = "Portada no disponible"; self?.artworkTask = nil; return
@@ -887,11 +944,11 @@ final class StandbyModel {
                 if source == .spotify {
                     do {
                         if let remote = try await artworkRepository.loadSpotify(artworkURL) {
-                            let decoded = await Task.detached(priority: .utility) { Self.decodeArtwork(remote.data) }.value
+                            let decoded = await Task.detached(priority: .utility) { DecodedArtwork(remote.data) }.value
                             guard !Task.isCancelled, self.track == identity, self.needsPlayback else { return }
                             if let decoded {
-                                self.setArtwork(decoded, spotifyURL: artworkURL)
-                                self.artworkStatus = "Portada de Spotify"; self.artworkTask = nil; return
+                                self.setArtwork(decoded, from: .spotify(artworkURL))
+                                return
                             }
                         }
                     } catch RemoteError.rateLimited(let deadline) {
@@ -905,17 +962,18 @@ final class StandbyModel {
                 }
                 let local = await self.readLocalMusicArtwork(for: identity)
                 guard !Task.isCancelled, self.track == identity, self.needsPlayback else { return }
-                if let local {
-                    self.setArtwork(local); self.artworkStatus = "Portada de Música"; self.artworkTask = nil; return
+                if let local, self.musicPixels.accept(local.sample, for: identity) != nil {
+                    self.setArtwork(local, from: .music)
+                    return
                 }
                 if attempt >= 1 && allowNetwork && ProcessInfo.processInfo.systemUptime >= self.appleArtworkRetryAt {
                     do {
                         if let remote = try await artworkRepository.load(for: identity) {
-                            let decoded = await Task.detached(priority: .utility) { Self.decodeArtwork(remote.data) }.value
+                            let decoded = await Task.detached(priority: .utility) { DecodedArtwork(remote.data) }.value
                             guard !Task.isCancelled, self.track == identity, self.needsPlayback, self.automaticArtwork else { return }
                             if let decoded {
-                                self.setArtwork(decoded, link: remote.link)
-                                self.artworkStatus = "Portada · catálogo Apple"; self.artworkTask = nil; return
+                                self.setArtwork(decoded, from: .catalog)
+                                return
                             }
                         }
                     } catch RemoteError.rateLimited(let deadline) {
@@ -942,9 +1000,9 @@ final class StandbyModel {
         artworkTask.cancel()
         self.artworkTask = nil
         artworkRetryAt = 0
-        if artworkStatus == "Recuperando portada…" { artworkStatus = "" }
+        artworkStatus = artwork == nil ? "" : retainedArtwork?.source.status ?? ""
     }
-    private func readLocalMusicArtwork(for identity: TrackIdentity) async -> (NSImage, [RGB])? {
+    private func readLocalMusicArtwork(for identity: TrackIdentity) async -> DecodedArtwork? {
         guard !LumaEnvironment.isTesting else { return nil }
         // A Swift task does not carry its cancellation state into a dispatch queue.
         let cancelled = OSAllocatedUnfairLock(initialState: false)
@@ -952,10 +1010,10 @@ final class StandbyModel {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.async {
-                    let bytes = LumaReadMusicArtwork(identity.id, identity.title, identity.album) {
+                    let bytes = LumaReadMusicArtwork(identity.id, identity.title, identity.artist, identity.album, identity.duration) {
                         cancelled.withLock { $0 }
                     }
-                    let artwork = cancelled.withLock({ $0 }) ? nil : bytes.flatMap(Self.decodeArtwork)
+                    let artwork = cancelled.withLock({ $0 }) ? nil : bytes.flatMap(DecodedArtwork.init)
                     continuation.resume(returning: artwork)
                 }
             }
@@ -963,10 +1021,12 @@ final class StandbyModel {
             cancelled.withLock { $0 = true }
         }
     }
-    private func setArtwork(_ decoded: (NSImage, [RGB]), link: URL? = nil, systemData: Data? = nil, spotifyURL: String? = nil) {
-        artwork = decoded.0; artworkLink = link
-        setPalette(decoded.1)
-        retainedArtwork = (track, decoded.0, decoded.1, link, systemData, spotifyURL)
+    private func setArtwork(_ decoded: DecodedArtwork, from source: ArtworkSource) {
+        retainedArtwork = (track, decoded, source)
+        artwork = decoded.image
+        artworkStatus = source.status
+        setPalette(decoded.palette)
+        artworkTask = nil
     }
     private func setPalette(_ value: [RGB]) {
         palette = value // Interpolate only the mesh, not every view in the application.
@@ -1081,7 +1141,7 @@ final class StandbyModel {
         lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
         track = TrackIdentity(id: "luma-demo", title: "Still, here.", artist: "Oruvi · demostración", album: "Slow mornings", duration: 214)
         anchor = PlaybackAnchor(position: 84, uptime: ProcessInfo.processInfo.systemUptime, duration: 214, playing: true)
-        artwork = nil; artworkLink = nil; palette = RGB.aurora
+        artwork = nil; artworkStatus = ""; palette = RGB.aurora
         lyricsAvailability = .ready
         lines = LRCParser.parse("[00:00.00]Un espacio para bajar el ritmo.\n[00:32.00]La luz se mueve despacio.\n[01:00.00]Deja que el día espere.\n[01:20.00]Quédate en este instante.\n[01:36.00]La música encuentra su lugar.\n[02:00.00]Todo lo demás puede esperar.\n[02:35.00]Respira. Ya estás aquí.\n[03:25.00]")
         lyricSource = "Demostración · texto original, sin audio"; connectionStatus = "Vista de demostración · sin audio"; updateCue()
@@ -1092,35 +1152,5 @@ final class StandbyModel {
         for (center, token) in notificationTokens { center.removeObserver(token) }; notificationTokens.removeAll()
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         if hasAssertion { IOPMAssertionRelease(assertion); hasAssertion = false }
-    }
-    nonisolated static func decodeArtwork(_ data: Data) -> (NSImage, [RGB])? {
-        guard data.count <= 8 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 960, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
-        var pixels = [UInt8](repeating: 0, count: 24 * 24 * 4)
-        let colors: [RGB] = pixels.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(data: bytes.baseAddress, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return RGB.dusk }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: 24, height: 24))
-            let pointer = bytes.bindMemory(to: UInt8.self)
-            var bins: [Int: (Double, Double, Double, Int)] = [:]
-            for index in stride(from: 0, to: pointer.count, by: 4) {
-                let r = Double(pointer[index]) / 255, g = Double(pointer[index + 1]) / 255, b = Double(pointer[index + 2]) / 255
-                guard pointer[index + 3] > 200, max(r, max(g, b)) > 0.10, min(r, min(g, b)) < 0.94 else { continue }
-                let key = (Int(pointer[index]) / 32) * 64 + (Int(pointer[index + 1]) / 32) * 8 + Int(pointer[index + 2]) / 32
-                let old = bins[key] ?? (0, 0, 0, 0); bins[key] = (old.0 + r, old.1 + g, old.2 + b, old.3 + 1)
-            }
-            var result: [RGB] = []
-            for bin in bins.sorted(by: { $0.value.3 == $1.value.3 ? $0.key < $1.key : $0.value.3 > $1.value.3 }) {
-                let n = Double(bin.value.3), c = RGB(r: bin.value.0 / n, g: bin.value.1 / n, b: bin.value.2 / n)
-                if result.allSatisfy({ abs($0.r - c.r) + abs($0.g - c.g) + abs($0.b - c.b) > 0.30 }) { result.append(c) }
-                if result.count == 4 { break }
-            }
-            guard let first = result.first else { return RGB.dusk }
-            while result.count < 4 {
-                let k = [0.65, 0.85, 1.15, 0.75][result.count]
-                result.append(RGB(r: min(0.88, first.r * k + 0.05), g: min(0.88, first.g * k + 0.05), b: min(0.88, first.b * k + 0.05)))
-            }
-            return result
-        }
-        return (NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)), colors)
     }
 }

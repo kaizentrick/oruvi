@@ -153,6 +153,11 @@ struct RenderPolicy: Equatable {
     var hot: Bool
     var reduceMotion: Bool
     var mode: EnergyMode
+    static func meshSize(for bounds: CGSize) -> CGSize {
+        guard bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite else { return .zero }
+        let scale = min(1, 960 / max(bounds.width, bounds.height))
+        return CGSize(width: (bounds.width * scale).rounded(.up), height: (bounds.height * scale).rounded(.up))
+    }
     var framesPerSecond: Double {
         guard visible, !lowPower, !hot, !reduceMotion, mode != .saver else { return 0 }
         if onBattery { return mode == .fluid ? 12 : 0 }
