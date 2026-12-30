@@ -42,7 +42,7 @@ struct StandbyView: View {
             let compact = geometry.size.height < 710
             ZStack {
                 SmoothMesh(palette: model.meshPalette, framesPerSecond: model.policy.framesPerSecond, light: scheme == .light)
-                    .animation(model.policy.framesPerSecond > 0 ? .easeOut(duration: 0.28) : nil, value: model.meshPalette)
+                    .animation(model.coverAnimation, value: model.meshPalette)
                 VStack(spacing: 0) {
                     topBar
                     Spacer(minLength: compact ? 12 : 26)
@@ -147,7 +147,7 @@ struct StandbyView: View {
     private var connectBar: some View { EmptyPlayerButton(model: model) }
     private var compactTrack: some View {
         HStack(spacing: 14) {
-            AlbumArtwork(model: model).frame(width: 46, height: 46).clipShape(RoundedRectangle(cornerRadius: 12))
+            AlbumArtwork(model: model, size: 46, radius: 12)
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.track.title).font(model.contentTypeface.font(size: 15, emphasized: true)).lineLimit(1)
                     .foregroundStyle(scheme == .dark ? Color.white : Color.black)
@@ -201,32 +201,41 @@ private extension Date {
     var startOfMinute: Date { Calendar.current.dateInterval(of: .minute, for: self)?.start ?? self }
 }
 
+extension StandbyModel {
+    var coverAnimation: Animation? {
+        guard !reduceMotion, !hot, energyMode != .saver else { return nil }
+        // A single crossfade works even when Low Power Mode stops the animated mesh.
+        return .easeInOut(duration: lowPower ? 0.22 : 0.28)
+    }
+}
+
 struct AlbumArtwork: View {
     let model: StandbyModel
+    let size: CGFloat
+    let radius: CGFloat
     @State private var hovered = false
     var body: some View {
-        Button { model.openMusic() } label: {
-        GeometryReader { geometry in
-            if let image = model.artwork {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(width: geometry.size.width, height: geometry.size.height)
-            } else {
+        if let cover = model.displayedCover {
+            Button { model.openMusic() } label: {
                 ZStack {
-                    LinearGradient(colors: model.palette.map(\.color), startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Circle().stroke(.white.opacity(0.18), lineWidth: 1).padding(geometry.size.width * 0.15)
-                    Circle().stroke(.white.opacity(0.13), lineWidth: 1).padding(geometry.size.width * 0.25)
-                    Image(systemName: "music.note").font(.system(size: geometry.size.width * 0.29, weight: .ultraLight)).foregroundStyle(.white.opacity(0.86))
+                    Image(nsImage: cover).resizable().aspectRatio(contentMode: .fit)
+                        .id(ObjectIdentifier(cover))
+                        .transition(.opacity)
                 }
+                .frame(width: size, height: size)
+                .animation(model.coverAnimation, value: ObjectIdentifier(cover))
+                .overlay(Color.black.opacity(hovered && model.activePlayer != .spotify ? 0.22 : 0))
+                .overlay(Rectangle().strokeBorder(.white.opacity(hovered && model.activePlayer == .spotify ? 0.35 : 0), lineWidth: 1.5))
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .animation(model.reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
+            .help("Volver a " + model.activePlayer.name)
+            .accessibilityLabel("Volver a " + model.activePlayer.name +
+                (model.artwork == nil ? ". Cargando portada" : ". Portada de " + model.track.title))
         }
-        .overlay(Color.black.opacity(hovered && model.activePlayer != .spotify ? 0.22 : 0))
-        .overlay(Rectangle().strokeBorder(.white.opacity(hovered && model.activePlayer == .spotify ? 0.35 : 0), lineWidth: 1.5))
-        .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .animation(model.reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
-        .help("Volver a " + model.activePlayer.name)
-        .accessibilityLabel("Volver a " + model.activePlayer.name + ". Portada de " + model.track.title)
     }
 }
 private struct TrackHeading: View {
@@ -234,7 +243,7 @@ private struct TrackHeading: View {
     var compact = false
     var body: some View {
         HStack(spacing: 18) {
-            AlbumArtwork(model: model).frame(width: compact ? 56 : 76, height: compact ? 56 : 76).clipShape(RoundedRectangle(cornerRadius: compact ? 13 : 17))
+            AlbumArtwork(model: model, size: compact ? 56 : 76, radius: compact ? 13 : 17)
             VStack(alignment: .leading, spacing: 7) {
                 Text(model.track.title).font(model.contentTypeface.font(size: 23, emphasized: true)).tracking(-0.6).lineLimit(2)
                 Text(model.track.artist).font(model.contentTypeface.font(size: 13)).opacity(0.55).lineLimit(1)

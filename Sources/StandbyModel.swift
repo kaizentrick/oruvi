@@ -7,17 +7,8 @@ import os
 
 struct RGB: Equatable {
     var r: Double, g: Double, b: Double
-    var color: Color { Color(red: r, green: g, blue: b) }
+    static let neutral = Array(repeating: RGB(r: 0.14, g: 0.14, b: 0.14), count: 4)
     static let dusk = [RGB(r: 0.16, g: 0.10, b: 0.28), RGB(r: 0.55, g: 0.29, b: 0.47), RGB(r: 0.93, g: 0.49, b: 0.32), RGB(r: 0.27, g: 0.39, b: 0.55)]
-    static func fallback(for track: TrackIdentity) -> [RGB] {
-        guard !track.id.isEmpty else { return aurora }
-        let hash = (track.artist + "|" + track.album + "|" + track.title).utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
-        let hue = Double(hash % 1000) / 1000
-        return [0.0, 0.10, 0.26, 0.56].enumerated().map { index, shift in
-            let color = NSColor(calibratedHue: (hue + shift).truncatingRemainder(dividingBy: 1), saturation: 0.42, brightness: [0.30, 0.56, 0.78, 0.46][index], alpha: 1).usingColorSpace(.deviceRGB)!
-            return RGB(r: color.redComponent, g: color.greenComponent, b: color.blueComponent)
-        }
-    }
 }
 enum LayoutMode: String, CaseIterable, Identifiable {
     case editorial = "Editorial", listening = "Escucha", clock = "Reloj"
@@ -40,10 +31,19 @@ final class StandbyModel {
     }
     private(set) var playbackIsPlaying = false
     var artwork: NSImage?
+    // A transition is display-only. The widget, cache and player must never
+    // treat the preceding cover as a verified image of the incoming track.
+    private(set) var outgoingCover: NSImage?
+    var displayedCover: NSImage? { artwork ?? outgoingCover }
+    private(set) var waitingForCoverPair = false
+    private var hadLyricsColumn = false
+    var showsLyricsColumn: Bool {
+        visibleLyrics || (musicShowsLyrics && hadLyricsColumn && lyricsAvailability == .loading)
+    }
     var artworkStatus = ""
     private(set) var cacheClearStatus = ""
     private(set) var isClearingDownloadCache = false
-    var palette = RGB.aurora
+    var palette = RGB.neutral
     var lines: [LyricLine] = []
     var activeLine: Int?
     var lyricSource = ""
@@ -82,8 +82,14 @@ final class StandbyModel {
         let nextConnected = prefs.bool(forKey: next.enabledKey)
         if connected && nextConnected && previousPreference == effectivePlayerPreference { return false }
         invalidatePlaybackRequests()
-        clearTrack()
-        activePlayer = effectivePlayerPreference.source ?? lastSurfacePlayers[next] ?? .music
+        // Standby can be pinned to the same player that Automatic just picked.
+        // Keep its verified presentation until the new reader confirms the item.
+        let canContinue = connected && nextConnected && hasTrack && activePlayer != .system &&
+            (effectivePlayerPreference.source == nil || effectivePlayerPreference.source == activePlayer)
+        if !canContinue {
+            clearTrack()
+            activePlayer = effectivePlayerPreference.source ?? lastSurfacePlayers[next] ?? .music
+        }
         connected = nextConnected
         connectionStatus = connected ? "Actualizando reproductor de " + next.title + "…" : "Conecta el reproductor de " + next.title
         return true
@@ -211,7 +217,10 @@ final class StandbyModel {
     var automaticSession = false
     var phraseIndex = 0
     var currentPhrase: String { MotivationalPhrases.all[phraseIndex] }
-    var meshPalette: [RGB] { meshFollowsMusic && hasTrack ? palette : meshTheme.palette }
+    var meshPalette: [RGB] {
+        guard meshFollowsMusic, hasTrack || layout == .listening else { return meshTheme.palette }
+        return displayedCover == nil ? RGB.neutral : palette
+    }
     var layout: LayoutMode = .editorial {
         didSet { prefs.set(layout.rawValue, forKey: "layout"); runtime?.refreshPhrases(); updateLyricsVisibility() }
     }
@@ -295,6 +304,7 @@ final class StandbyModel {
     #endif
     @ObservationIgnored private var lyricsTask: Task<Void, Never>?
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var coverHandoffTask: Task<Void, Never>?
     @ObservationIgnored private var notificationTokens: [(NotificationCenter, NSObjectProtocol)] = []
     @ObservationIgnored private var powerSource: CFRunLoopSource?
     @ObservationIgnored private let playbackGeneration = OSAllocatedUnfairLock(initialState: 0)
@@ -479,6 +489,7 @@ final class StandbyModel {
         guard blocked != sessionSuspended else { return }
         sessionSuspended = blocked
         if blocked {
+            endCoverHandoff()
             if let runtime { runtime.dismiss() } else { notch?.reconcile() }
         } else {
             refreshPower()
@@ -590,7 +601,9 @@ final class StandbyModel {
     }
     private func clearTrack() {
         lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
-        track = .empty; anchor = PlaybackAnchor(); artwork = nil; palette = RGB.aurora
+        endCoverHandoff()
+        hadLyricsColumn = false
+        track = .empty; anchor = PlaybackAnchor(); artwork = nil; palette = RGB.neutral
         playbackReadMilliseconds = nil
         playerArtworkURL = ""; activeSystemBundleID = ""; systemArtworkData = nil; systemProhibitsSkip = false
         appliedSystemArtwork = nil
@@ -640,20 +653,22 @@ final class StandbyModel {
             connectionStatus = snapshot["message"] as? String ?? "Permiso de Automatización requerido."
             return connectionStatus
         }
-        if status == "notRunning" {
-            clearTrack(); recovery.succeed(at: ProcessInfo.processInfo.systemUptime); isResynchronizing = false
-            connectionStatus = effectivePlayerPreference.source.map { "Abre " + $0.name + " en este Mac" }
-                ?? "Reproduce contenido compatible con Ahora suena en este Mac"
-            return connectionStatus
-        }
-        if status == "stopped" {
-            if !hasTrack || recovery.observeStopped() {
-                clearTrack(); recovery.succeed(at: ProcessInfo.processInfo.systemUptime); isResynchronizing = false
-                connectionStatus = "Elige una canción en tu reproductor"
-            } else {
+        if status == "stopped" || status == "notRunning" {
+            let now = ProcessInfo.processInfo.systemUptime
+            let switchingMusic = activePlayer == .music && playbackIsPlaying
+            if hasTrack, status == "stopped" || switchingMusic,
+               !recovery.observeStopped(at: now, minimumDuration: switchingMusic ? 1.2 : 0) {
                 isResynchronizing = true
                 connectionStatus = "Sincronizando canción…"
                 updateCue()
+                return connectionStatus
+            }
+            clearTrack(); recovery.succeed(at: now); isResynchronizing = false
+            if status == "notRunning" {
+                connectionStatus = effectivePlayerPreference.source.map { "Abre " + $0.name + " en este Mac" }
+                    ?? "Reproduce contenido compatible con Ahora suena en este Mac"
+            } else {
+                connectionStatus = "Elige una canción en tu reproductor"
             }
             return connectionStatus
         }
@@ -681,6 +696,10 @@ final class StandbyModel {
         if changed {
             lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
             lyricsRetryAt = 0; artworkRetryAt = 0; appleArtworkRetryAt = 0
+            let samePlayer = hasTrack && track.sourceID == next.sourceID && source != .system
+            let previousCover = samePlayer ? displayedCover : nil
+            hadLyricsColumn = samePlayer && showsLyricsColumn
+            endCoverHandoff()
             track = next; artwork = nil
             appliedSystemArtwork = nil
             lyricsAvailability = .idle
@@ -690,8 +709,10 @@ final class StandbyModel {
                 artworkStatus = retainedArtwork.source.status
                 if case .player(let data) = retainedArtwork.source { appliedSystemArtwork = data }
                 setPalette(retainedArtwork.cover.palette)
+            } else if let previousCover {
+                beginCoverHandoff(previousCover)
             } else {
-                setPalette(RGB.fallback(for: next))
+                setPalette(RGB.neutral)
             }
             lines = []; activeLine = nil; lyricSource = ""
             playbackOptionsAvailable = false; shuffleEnabled = false; repeatMode = 0
@@ -725,6 +746,9 @@ final class StandbyModel {
             anchor = PlaybackAnchor(position: adjusted, uptime: sample.uptime, duration: next.duration, playing: sample.playing, rate: rate)
         }
         recovery.succeed(at: sample.uptime)
+        if source == .music && sample.playing {
+            recovery.observeMusicClock(at: sample.uptime, position: sample.position, changed: changed)
+        }
         if isResynchronizing { isResynchronizing = false }
         let readDuration = (snapshot["playbackReadDuration"] as? NSNumber)?.doubleValue
         let milliseconds = readDuration.flatMap { $0 >= 0 ? Int(exactly: ($0 * 1000).rounded()) : nil }
@@ -741,6 +765,8 @@ final class StandbyModel {
     }
     private var playbackPollInterval: TimeInterval {
         if recovery.waiting { return max(policy.visible ? 0.25 : 0.5, recovery.retryInterval) }
+        if activePlayer == .music && anchor.playing && lyricsLookupVisible &&
+           recovery.checkingMusicClock(at: ProcessInfo.processInfo.systemUptime) { return 0.55 }
         if policy.visible { return policy.pollingInterval(playing: anchor.playing) ?? 5 }
         // Change notifications still wake us immediately. The timer is a safety
         // net for missing notifications, especially near the end of a track.
@@ -920,6 +946,13 @@ final class StandbyModel {
             : "Recuperando portada…"
         artworkTask = Task { [weak self, artworkRepository] in
             guard !Task.isCancelled else { return }
+            defer {
+                // A late or cancelled lookup cannot end a newer transition.
+                if !Task.isCancelled, let self, self.track == identity,
+                   self.outgoingCover != nil, !self.waitingForCoverPair {
+                    self.endCoverHandoff()
+                }
+            }
             if let embedded {
                 let decoded = await Task.detached(priority: .utility) { DecodedArtwork(embedded) }.value
                 guard !Task.isCancelled, let self, self.track == identity, self.needsPlayback else { return }
@@ -937,8 +970,11 @@ final class StandbyModel {
             if source == .system || (source == .spotify && artworkURL.isEmpty) {
                 self?.artworkStatus = "Portada no disponible"; self?.artworkTask = nil; return
             }
-            for attempt in 0..<3 {
-                do { if attempt > 0 { try await Task.sleep(nanoseconds: attempt == 1 ? 2_000_000_000 : 12_000_000_000) }; try Task.checkCancellation() }
+            // Music sometimes exposes embedded art just after its metadata.
+            // Retry locally first, without moving the catalog requests earlier.
+            let delays = source == .music ? [0.0, 0.45, 1.55, 12.0] : [0.0, 2.0, 12.0]
+            for (attempt, delay) in delays.enumerated() {
+                do { if delay > 0 { try await Task.sleep(for: .seconds(delay)) }; try Task.checkCancellation() }
                 catch { return }
                 guard let self, self.track == identity, self.connected, self.needsPlayback else { return }
                 if source == .spotify {
@@ -966,7 +1002,7 @@ final class StandbyModel {
                     self.setArtwork(local, from: .music)
                     return
                 }
-                if attempt >= 1 && allowNetwork && ProcessInfo.processInfo.systemUptime >= self.appleArtworkRetryAt {
+                if attempt >= 2 && allowNetwork && ProcessInfo.processInfo.systemUptime >= self.appleArtworkRetryAt {
                     do {
                         if let remote = try await artworkRepository.load(for: identity) {
                             let decoded = await Task.detached(priority: .utility) { DecodedArtwork(remote.data) }.value
@@ -1021,9 +1057,29 @@ final class StandbyModel {
             cancelled.withLock { $0 = true }
         }
     }
+    private func beginCoverHandoff(_ image: NSImage) {
+        outgoingCover = image
+        // Let WidgetKit publish a single complete card for fast changes.
+        // Slower lookups keep the image while new controls become available.
+        waitingForCoverPair = true
+        coverHandoffTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.waitingForCoverPair = false
+            self.coverHandoffTask = nil
+            if self.artworkTask == nil && !self.isResynchronizing { self.endCoverHandoff() }
+        }
+    }
+    private func endCoverHandoff() {
+        coverHandoffTask?.cancel()
+        coverHandoffTask = nil
+        if waitingForCoverPair { waitingForCoverPair = false }
+        if outgoingCover != nil { outgoingCover = nil }
+    }
     private func setArtwork(_ decoded: DecodedArtwork, from source: ArtworkSource) {
         retainedArtwork = (track, decoded, source)
         artwork = decoded.image
+        endCoverHandoff()
         artworkStatus = source.status
         setPalette(decoded.palette)
         artworkTask = nil
@@ -1140,14 +1196,16 @@ final class StandbyModel {
         playbackOptionsAvailable = true; shuffleEnabled = false; repeatMode = 0
         lyricsTask?.cancel(); lyricsTask = nil; artworkTask?.cancel(); artworkTask = nil
         track = TrackIdentity(id: "luma-demo", title: "Still, here.", artist: "Oruvi · demostración", album: "Slow mornings", duration: 214)
+        endCoverHandoff()
         anchor = PlaybackAnchor(position: 84, uptime: ProcessInfo.processInfo.systemUptime, duration: 214, playing: true)
-        artwork = nil; artworkStatus = ""; palette = RGB.aurora
+        artwork = nil; artworkStatus = ""; palette = RGB.neutral
         lyricsAvailability = .ready
         lines = LRCParser.parse("[00:00.00]Un espacio para bajar el ritmo.\n[00:32.00]La luz se mueve despacio.\n[01:00.00]Deja que el día espere.\n[01:20.00]Quédate en este instante.\n[01:36.00]La música encuentra su lugar.\n[02:00.00]Todo lo demás puede esperar.\n[02:35.00]Respira. Ya estás aquí.\n[03:25.00]")
         lyricSource = "Demostración · texto original, sin audio"; connectionStatus = "Vista de demostración · sin audio"; updateCue()
     }
     func shutdown() {
         suspendPlaybackSampling()
+        endCoverHandoff()
         cancelCueTimer(); lyricsTask?.cancel(); artworkTask?.cancel(); toastTask?.cancel(); runtime?.stop(); notch?.stop()
         for (center, token) in notificationTokens { center.removeObserver(token) }; notificationTokens.removeAll()
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }

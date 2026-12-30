@@ -47,6 +47,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     var playing = false
     var canSkip = true
     var artwork: Data?
+    // Presentation only. Never cache the outgoing image as this track's art.
+    var transitionArtwork: Data?
+    var displayedArtwork: Data? { artwork ?? transitionArtwork }
     var artworkPalette: [UInt32]?
     var message = ""
     static let maximumArtworkBytes = 256 * 1024
@@ -66,7 +69,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         ["automatic", "music", "spotify"].contains(preference) &&
         [session, trackID, sourceID, title, artist, sourceName, album ?? "", message].allSatisfy { $0.utf8.count <= 4096 } &&
         (appearance?.utf8.count ?? 0) <= 32 &&
-        (artwork?.count ?? 0) <= Self.maximumArtworkBytes &&
+        (transitionArtwork == nil || (state == .ready && artwork == nil)) &&
+        (displayedArtwork?.count ?? 0) <= Self.maximumArtworkBytes &&
         (artworkPalette.map { $0.count == 4 && $0.allSatisfy { $0 <= 0xFFFFFF } } ?? true)
     }
     func samePresentation(as other: Self) -> Bool {
@@ -159,16 +163,36 @@ struct WidgetPublicationPolicy {
     private(set) var previous: WidgetSnapshot?
     private(set) var lastWrite: Date?
     private(set) var lastReload: Date?
+    private var lastReloadWasPending = false
+
+    // Give the player a chance to finish one complete card before spending
+    // a WidgetKit reload on a temporary sync message or an outgoing image.
+    private var settlingTime: TimeInterval {
+        guard let previous, previous.state == .ready else { return 0 }
+        if previous.transitionArtwork != nil { return 3 }
+        if previous.trackID.isEmpty { return 1.5 }
+        if previous.artwork == nil && ["com.apple.Music", "com.spotify.client"].contains(previous.sourceID) { return 2 }
+        return 0
+    }
     mutating func record(_ value: WidgetSnapshot, reload: Bool) {
         previous = value; lastWrite = value.generatedAt
-        if reload { lastReload = value.generatedAt }
+        if reload { recordReload(at: value.generatedAt) }
     }
-    mutating func recordReload(at now: Date) { lastReload = now }
+    mutating func recordReload(at now: Date) {
+        lastReload = now
+        lastReloadWasPending = settlingTime > 0
+    }
     func needsWrite(_ value: WidgetSnapshot, force: Bool = false) -> Bool {
         force || (previous.map { !value.samePresentation(as: $0) } ?? true) ||
         value.generatedAt.timeIntervalSince(lastWrite ?? .distantPast) >= 600
     }
-    func reloadDelay(at now: Date) -> TimeInterval { max(0, 5 - now.timeIntervalSince(lastReload ?? .distantPast)) }
+    func reloadDelay(at now: Date) -> TimeInterval {
+        if previous?.state == .sleeping || previous?.state == .disconnected { return 0 }
+        let settling = settlingTime
+        let correction = lastReloadWasPending && settling == 0 && previous?.state == .ready
+        let cooldown = (correction ? 0.5 : 5) - max(0, now.timeIntervalSince(lastReload ?? .distantPast))
+        return max(0, cooldown, settling - max(0, now.timeIntervalSince(lastWrite ?? .distantPast)))
+    }
 }
 
 enum WidgetTimelinePolicy {

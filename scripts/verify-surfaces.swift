@@ -175,6 +175,23 @@ struct VerifySurfaces {
         expect(!model.isResynchronizing && model.currentLyricText == "Current" && model.canSeek,
                "a valid sample can restore lyrics and seeking immediately")
         model.notchPlayerPreference = .automatic
+        let priorSession = model.recordingSession
+        model.isVisible = false; model.refreshPower()
+        expect(model.playbackSurface == .notch && model.hasTrack && model.recordingSession == priorSession,
+               "Automatic can confirm a pinned native player without an intermediate empty track")
+        model.isVisible = true; model.refreshPower()
+        expect(model.playbackSurface == .standby && model.recordingSession == priorSession,
+               "returning to the same opted-in player does not clear the presentation")
+        var changedSong = cueSample
+        changedSong["id"] = "spotify:next"; changedSong["title"] = "Next song"
+        model.apply(changedSong)
+        expect(!model.hasLyrics && model.currentLyricText == nil && model.showsLyricsColumn,
+               "a pending lookup retains only the layout, not the last song's text")
+        changedSong["id"] = "spotify:third"
+        model.apply(changedSong)
+        expect(model.showsLyricsColumn && !model.visibleLyrics, "a second skip preserves the layout without displaying stale lyrics")
+        model.lyricsAvailability = .unavailable
+        expect(!model.showsLyricsColumn, "a confirmed missing lyric recenters the player")
         defaults.set(false, forKey: "musicEnabled")
         defaults.set(false, forKey: "notchMusicEnabled")
         model.apply(["status": "stopped"])
@@ -369,8 +386,11 @@ struct VerifySurfaces {
                "the same recording restores the actual cover source without needing a second embedded image")
         applySpotify("different")
         expect(covers.artworkStatus == "Portada del reproductor", "prefer embedded artwork while it is valid for the same song")
+        let previousPalette = covers.palette
         applySpotify("", id: "spotify:track:next")
         expect(covers.artwork == nil, "a different song never inherits Spotify's previous cover or URL")
+        expect(covers.displayedCover === embeddedCover && covers.outgoingCover === embeddedCover && covers.palette == previousPalette,
+               "the outgoing artwork and background stay together while the next recording is loading")
         applySpotify("different", id: "spotify:track:next", embedded: ArtworkFixture.png)
         await until { covers.artworkStatus == "Portada no disponible" || covers.artwork != nil }
         expect(covers.artwork == nil && ArtworkFixture.requestCount("/different") == 0,
@@ -378,6 +398,8 @@ struct VerifySurfaces {
         applySpotify("late", id: "spotify:track:next")
         await until { covers.artworkStatus == "Portada de Spotify" }
         expect(covers.artwork != nil, "a URL arriving after the song did should be used immediately")
+        expect(covers.displayedCover === covers.artwork && covers.outgoingCover == nil && !covers.waitingForCoverPair,
+               "confirmed pixels retire the outgoing image and cancel its timer")
         ArtworkFixture.holdNext("/transition-cover")
         applySpotify("transition-cover", id: "spotify:track:next")
         await until { ArtworkFixture.isHolding("/transition-cover") }
@@ -391,6 +413,17 @@ struct VerifySurfaces {
         await until { covers.artworkStatus == "Portada de Spotify" }
         expect(covers.artwork !== coverBeforeTransition && ArtworkFixture.requestCount("/transition-cover") == 2,
                "the confirmed track immediately retries the interrupted cover request")
+        applySpotify("", id: "spotify:track:no-image")
+        expect(covers.outgoingCover != nil, "a late URL is allowed to arrive without flashing an empty cover")
+        try await Task.sleep(for: .milliseconds(2300))
+        expect(covers.displayedCover == nil && !covers.waitingForCoverPair && covers.meshPalette == RGB.neutral,
+               "an unavailable cover leaves a neutral surface with no synthetic artwork or stale image")
+        applySpotify("", id: "spotify:track:another-missing-image")
+        expect(covers.displayedCover == nil && covers.meshPalette == RGB.neutral,
+               "another title without art never invents another palette")
+        covers.meshFollowsMusic = false
+        expect(covers.meshPalette == covers.meshTheme.palette, "an explicitly selected background still takes precedence")
+        covers.meshFollowsMusic = true
 
         let support = LumaEnvironment.supportDirectory
         let client = BoundedHTTPClient(session: session)

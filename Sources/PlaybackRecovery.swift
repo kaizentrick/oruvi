@@ -26,18 +26,29 @@ struct PlaybackSample {
 struct PlaybackRecovery {
     private(set) var waiting = true
     private(set) var failures = 0
-    private(set) var stoppedSamples = 0
+    private var stoppedAt: TimeInterval?
+    private var clockStartedAt: TimeInterval?
     private(set) var lastSuccess: Double?
-    mutating func invalidate() { waiting = true; failures = 0; stoppedSamples = 0 }
-    mutating func succeed(at uptime: Double) { waiting = false; failures = 0; stoppedSamples = 0; lastSuccess = uptime }
-    mutating func fail() { waiting = true; failures = min(10, failures + 1); stoppedSamples = 0 }
-    mutating func observeStopped() -> Bool {
-        waiting = true; stoppedSamples += 1
-        // Music briefly reports stopped while replacing the queue or switching albums.
-        return stoppedSamples >= 2
+    mutating func invalidate() { waiting = true; failures = 0; stoppedAt = nil; clockStartedAt = nil }
+    mutating func succeed(at uptime: Double) { waiting = false; failures = 0; stoppedAt = nil; lastSuccess = uptime }
+    mutating func fail() { waiting = true; failures = min(10, failures + 1); stoppedAt = nil }
+    mutating func observeStopped(at uptime: TimeInterval, minimumDuration: TimeInterval) -> Bool {
+        waiting = true
+        // Two notifications can arrive together during a Music queue change.
+        guard let stoppedAt else { stoppedAt = uptime; return false }
+        return uptime - stoppedAt >= minimumDuration
+    }
+    mutating func observeMusicClock(at uptime: TimeInterval, position: Double, changed: Bool) {
+        // Music can briefly roll back to zero after reporting a seek during buffering.
+        if changed { clockStartedAt = uptime }
+        if let start = clockStartedAt, uptime - start >= 0.4, position > 0.1 { clockStartedAt = nil }
+    }
+    func checkingMusicClock(at uptime: TimeInterval) -> Bool {
+        guard let clockStartedAt else { return false }
+        return uptime - clockStartedAt < 2.5
     }
     var retryInterval: Double {
-        if stoppedSamples == 1 { return 0.35 }
+        if stoppedAt != nil { return 0.4 }
         switch failures { case 0: return 0.25; case 1: return 0.5; case 2: return 1; case 3...5: return 2; default: return 5 }
     }
     static func sameRecording(_ a: TrackIdentity, _ b: TrackIdentity) -> Bool {

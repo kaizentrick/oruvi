@@ -4,7 +4,8 @@ struct EmptyPlayerButton: View {
     let model: StandbyModel
     var body: some View {
         Button { model.openInstalledPlayer() } label: {
-            Image(systemName: "music.note").font(.system(size: 23, weight: .medium)).frame(width: 58, height: 58)
+            Text("Abrir reproductor").font(.system(size: 14, weight: .medium))
+                .padding(.horizontal, 18).padding(.vertical, 12)
         }
         .buttonStyle(.plain).lumaGlass(model: model, radius: 30)
         .help("Abrir " + (model.playerPreference.source ?? model.activePlayer).name)
@@ -12,19 +13,19 @@ struct EmptyPlayerButton: View {
     }
 }
 
-/// A stable player layer: missing or loading lyrics never reserve an empty sidebar.
+/// Keep the player in place across adjacent songs until the new lyrics resolve.
 struct MusicPlayerView: View {
     @Bindable var model: StandbyModel
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         GeometryReader { geometry in
             if model.hasTrack {
-                let metrics = MusicLayoutMetrics(size: geometry.size, lyrics: model.visibleLyrics)
+                let metrics = MusicLayoutMetrics(size: geometry.size, lyrics: model.showsLyricsColumn)
                 ZStack {
                     player(metrics: metrics)
                         .frame(width: metrics.playerWidth)
                         .offset(x: metrics.split ? metrics.playerShift : 0)
-                        .animation(model.reduceMotion ? nil : .smooth(duration: 0.32, extraBounce: 0), value: model.visibleLyrics)
+                        .animation(model.reduceMotion ? nil : .smooth(duration: 0.32, extraBounce: 0), value: metrics.split)
                     if metrics.supportsSidebar && model.hasLyrics {
                         LyricsStage(model: model, compact: metrics.compact)
                             .frame(width: metrics.lyricsWidth)
@@ -46,24 +47,21 @@ struct MusicPlayerView: View {
     }
     private func player(metrics: MusicLayoutMetrics) -> some View {
         VStack(alignment: .leading, spacing: metrics.spacing) {
-            ZStack {
-                AlbumArtwork(model: model)
-                    .frame(width: metrics.cover, height: metrics.cover)
-                    .clipShape(RoundedRectangle(cornerRadius: metrics.compact ? 20 : 26, style: .continuous))
-                    .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.08), radius: 14, x: 0, y: 10)
-                    .opacity(model.visibleLyrics && !metrics.supportsSidebar ? 0 : 1)
-                    .allowsHitTesting(!model.visibleLyrics || metrics.supportsSidebar)
-                    .accessibilityHidden(model.visibleLyrics && !metrics.supportsSidebar)
-                if !metrics.supportsSidebar && model.hasLyrics {
-                    LyricsStage(model: model, compact: metrics.compact, heightBudget: metrics.cover)
-                        .frame(width: max(0, metrics.playerWidth - 8), height: metrics.cover)
-                        .clipped()
-                        .opacity(model.visibleLyrics ? 1 : 0)
-                        .allowsHitTesting(model.visibleLyrics).accessibilityHidden(!model.visibleLyrics)
+            if model.displayedCover != nil || (!metrics.supportsSidebar && model.visibleLyrics) {
+                ZStack {
+                    if !metrics.supportsSidebar && model.visibleLyrics {
+                        LyricsStage(model: model, compact: metrics.compact, heightBudget: metrics.cover)
+                            .frame(width: max(0, metrics.playerWidth - 8), height: metrics.cover)
+                            .clipped()
+                    } else {
+                        AlbumArtwork(model: model, size: metrics.cover, radius: metrics.compact ? 20 : 26)
+                            .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.08), radius: 14, x: 0, y: 10)
+                    }
                 }
+                .frame(width: metrics.playerWidth, height: metrics.cover)
+                .animation(model.reduceMotion ? nil : .easeInOut(duration: 0.22), value: model.visibleLyrics)
+                .transition(.opacity)
             }
-            .frame(width: metrics.playerWidth, height: metrics.cover)
-            .animation(model.reduceMotion ? nil : .easeInOut(duration: 0.22), value: model.visibleLyrics)
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(model.track.title).font(model.contentTypeface.font(size: metrics.compact ? 22 : 27, emphasized: true))
@@ -87,6 +85,7 @@ struct MusicPlayerView: View {
             TrackProgress(model: model, prominent: true)
             playbackControls(compact: metrics.compact)
         }
+        .animation(model.coverAnimation, value: model.displayedCover != nil)
     }
     private func playbackControls(compact: Bool) -> some View {
         HStack(spacing: 0) {

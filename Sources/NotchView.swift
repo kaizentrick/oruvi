@@ -68,9 +68,7 @@ struct NotchView: View {
                 case .codex:
                     CodexVectorIcon(size: 14).foregroundStyle(.white.opacity(0.92))
                 case .music:
-                    AlbumArtwork(model: model)
-                        .frame(width: min(22, max(1, controller.topInset - 8)), height: min(22, max(1, controller.topInset - 8)))
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    AlbumArtwork(model: model, size: min(22, max(1, controller.topInset - 8)), radius: 5)
                 case .timer:
                     Image(systemName: "timer").font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.85))
                 case .none:
@@ -209,12 +207,7 @@ struct NotchView: View {
     private var music: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                if model.hasTrack {
-                    AlbumArtwork(model: model).frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 10))
-                } else {
-                    Image(systemName: "music.note").font(.system(size: 21, weight: .light))
-                        .frame(width: 44, height: 44).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                }
+                AlbumArtwork(model: model, size: 44, radius: 10)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.hasTrack ? model.track.title : (model.connected ? "Nada en reproducción" : "Conecta tu música"))
                         .font(.system(size: 13, weight: .semibold)).lineLimit(1)

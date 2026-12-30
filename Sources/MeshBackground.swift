@@ -20,7 +20,7 @@ enum MeshTheme: String, CaseIterable, Identifiable {
 /// to this GPU-backed mesh, and does not animate layout, glyphs, or the audio clock.
 struct PaletteVector: VectorArithmetic {
     var values: [Double]
-    init(_ palette: [RGB]) { values = (palette.count == 4 ? palette : RGB.aurora).flatMap { [$0.r, $0.g, $0.b] } }
+    init(_ palette: [RGB]) { values = (palette.count == 4 ? palette : RGB.neutral).flatMap { [$0.r, $0.g, $0.b] } }
     private init(values: [Double]) { self.values = values }
     static var zero: Self { Self(values: [Double](repeating: 0, count: 12)) }
     static func + (a: Self, b: Self) -> Self { Self(values: zip(a.values, b.values).map(+)) }
@@ -39,7 +39,9 @@ struct SmoothMesh: View, Animatable {
     var light: Bool
     var animatableData: PaletteVector { get { vector } set { vector = newValue } }
     init(palette: [RGB], framesPerSecond: Double, light: Bool) {
-        vector = PaletteVector(palette); self.framesPerSecond = framesPerSecond; self.light = light
+        vector = PaletteVector(palette)
+        self.framesPerSecond = palette == RGB.neutral ? 0 : framesPerSecond
+        self.light = light
     }
     private var stops: [Color] {
         let colors = vector.colors

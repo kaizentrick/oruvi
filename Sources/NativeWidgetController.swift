@@ -180,7 +180,7 @@ final class NativeWidgetController {
         guard !stopped else { return }
         withObservationTracking {
             _ = appearance; _ = keepsLastCover
-            _ = model.track; _ = model.artwork; _ = model.playbackIsPlaying
+            _ = model.track; _ = model.displayedCover; _ = model.waitingForCoverPair; _ = model.playbackIsPlaying
             _ = model.connected; _ = model.sessionSuspended; _ = model.demoMode
             _ = model.isResynchronizing
             _ = model.effectivePlayerPreference; _ = model.playbackSurface; _ = model.activePlayer
@@ -274,7 +274,7 @@ final class NativeWidgetController {
             value.artist = String((model.track.artist.isEmpty ? model.activePlayer.name : model.track.artist).prefix(512))
             value.album = model.track.album.isEmpty ? nil : String(model.track.album.prefix(512))
             value.playing = model.playbackIsPlaying
-            if model.artwork != nil, model.palette.count == 4 {
+            if model.displayedCover != nil, model.palette.count == 4 {
                 value.artworkPalette = model.palette.map { color in
                     let red = UInt32((color.r * 255).rounded())
                     let green = UInt32((color.g * 255).rounded())
@@ -293,9 +293,21 @@ final class NativeWidgetController {
         }
         return value
     }
+    // Keep the last whole card during a quick change. Stale controls still
+    // validate their recording session before affecting playback.
+    private var previousCard: WidgetSnapshot? {
+        guard model.waitingForCoverPair, model.artwork == nil, model.connected,
+              !model.demoMode, !model.sessionSuspended, let card = policy.previous,
+              card.state == .ready, card.displayedArtwork != nil, card.sourceID == model.track.sourceID else { return nil }
+        return card
+    }
     func preview() -> (value: WidgetSnapshot, image: NSImage?) {
+        if let card = previousCard { return (card, card.displayedArtwork.flatMap(NSImage.init(data:))) }
         var value = makeSnapshot()
-        if value.state == .ready { return (value, model.artwork) }
+        if value.state == .ready {
+            if model.outgoingCover != nil { value.transitionArtwork = thumbnail }
+            return (value, model.displayedCover)
+        }
         if value.state == .idle, keepsLastCover, let lastMusicCover {
             value.artworkPalette = lastMusicCover.palette
             return (value, NSImage(data: lastMusicCover.artwork))
@@ -303,7 +315,7 @@ final class NativeWidgetController {
         return (value, nil)
     }
     private func publishNow(force: Bool = false, reload: Bool = true, message: String = "") async {
-        guard started, !stopped, force || Date() >= retryWriteAt else { return }
+        guard started, !stopped, previousCard == nil, force || Date() >= retryWriteAt else { return }
         serial += 1; let work = serial
         let suspension = model.sessionSuspensionGeneration
         let generation = suspension.withLock { $0 }
@@ -315,7 +327,7 @@ final class NativeWidgetController {
         var value = makeSnapshot()
         if !message.isEmpty { value.message = message }
         var saveMusicCover = false
-        if value.state == .ready, let image = model.artwork {
+        if value.state == .ready, let image = model.displayedCover {
             let artworkSource = model.activePlayer == .system ? model.activeSystemBundleID : value.sourceID
             if lastImage !== image {
                 var rect = NSRect(origin: .zero, size: image.size)
@@ -324,8 +336,12 @@ final class NativeWidgetController {
                 guard !Task.isCancelled, !stopped, work == serial, isCurrent() else { return }
                 lastImage = image; thumbnail = decoded
             }
-            value.artwork = thumbnail
-            saveMusicCover = keepsLastCover && (artworkSource == PlayerSource.music.rawValue || artworkSource == PlayerSource.spotify.rawValue)
+            if model.artwork != nil {
+                value.artwork = thumbnail
+                saveMusicCover = keepsLastCover && (artworkSource == PlayerSource.music.rawValue || artworkSource == PlayerSource.spotify.rawValue)
+            } else {
+                value.transitionArtwork = thumbnail
+            }
         } else {
             lastImage = nil; thumbnail = nil
             if value.state == .idle && keepsLastCover {
@@ -362,7 +378,9 @@ final class NativeWidgetController {
         if reload { requestReload() }
     }
     private func requestReload() {
-        guard reloading == nil else { return }
+        // The latest snapshot can finish loading before a provisional timer fires.
+        // Recompute from the last actual reload, never from the superseded task.
+        reloading?.cancel()
         let delay = policy.reloadDelay(at: Date())
         reloading = Task { [weak self] in
             if delay > 0 { do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return } }

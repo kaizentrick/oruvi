@@ -173,6 +173,21 @@ struct ReleaseVerification {
         check(recovery.waiting && recovery.retryInterval <= 1, "quick failure recovery")
         recovery.succeed(at: 20)
         check(!recovery.waiting, "valid sample restores state")
+        check(!recovery.observeStopped(at: 20.1, minimumDuration: 1.2) &&
+              !recovery.observeStopped(at: 20.2, minimumDuration: 1.2),
+              "two close stop notifications do not prove that Music has emptied its queue")
+        recovery.succeed(at: 20.3)
+        check(!recovery.observeStopped(at: 22, minimumDuration: 1.2) &&
+              recovery.observeStopped(at: 23.3, minimumDuration: 1.2), "a real stop is still confirmed after recovery")
+        recovery.observeMusicClock(at: 30, position: 25, changed: true)
+        recovery.observeMusicClock(at: 30.1, position: 25, changed: false)
+        check(recovery.checkingMusicClock(at: 30.2), "a duplicate early sample is not proof that the seek settled")
+        recovery.observeMusicClock(at: 30.6, position: 0, changed: false)
+        check(recovery.checkingMusicClock(at: 30.7), "a temporary return to zero gets another read")
+        recovery.observeMusicClock(at: 31.1, position: 25.3, changed: false)
+        check(!recovery.checkingMusicClock(at: 31.2), "a confirmed position returns polling to the energy policy")
+        recovery.observeMusicClock(at: 50, position: 0, changed: true)
+        check(!recovery.checkingMusicClock(at: 52.5), "a stalled player cannot cause permanent rapid polling")
         for width in stride(from: 480.0, through: 2560.0, by: 160) {
             for height in stride(from: 320.0, through: 1200.0, by: 80) {
                 let size = CGSize(width: width, height: height)

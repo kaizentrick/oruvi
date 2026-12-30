@@ -59,12 +59,12 @@ struct OruviWidgetView: View {
     @Environment(\.redactionReasons) private var redactionReasons
 
     var body: some View {
-        let image = snapshot.artwork.flatMap(NSImage.init(data:))
+        let image = snapshot.displayedArtwork.flatMap(NSImage.init(data:))
         NowPlayingCard(snapshot: snapshot, family: family, artwork: image)
             .containerBackground(for: .widget) {
                 if renderingMode == .fullColor, !redactionReasons.contains(.privacy) {
                     WidgetBackdrop(style: snapshot.backgroundStyle, palette: snapshot.artworkPalette, artwork: image)
-                        .privacySensitive(snapshot.artwork != nil)
+                        .privacySensitive(image != nil)
                 } else {
                     Color(nsColor: .windowBackgroundColor)
                 }

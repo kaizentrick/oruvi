@@ -45,6 +45,15 @@ import Foundation
         check(!value.isValid(at: now), "Bound metadata length")
         value = snapshot; value.artwork = Data(repeating: 1, count: WidgetSnapshot.maximumArtworkBytes + 1)
         check(!value.isValid(at: now), "Bound artwork memory")
+        value = snapshot; value.transitionArtwork = Data([1, 2, 3])
+        check(value.isValid(at: now) && value.artwork == nil && value.displayedArtwork == value.transitionArtwork,
+              "a temporary cover is separate from the incoming song's verified artwork")
+        value.state = .sleeping
+        check(!value.isValid(at: now), "a sleeping widget cannot retain a transition")
+        value = snapshot; value.transitionArtwork = Data(repeating: 0, count: WidgetSnapshot.maximumArtworkBytes + 1)
+        check(!value.isValid(at: now), "transition artwork has the same memory bound")
+        value.transitionArtwork = Data([1]); value.artwork = Data([2])
+        check(!value.isValid(at: now), "a widget only stores one image at a time")
         value = snapshot; value.artworkPalette = [0, 0xFFFFFF]
         check(!value.isValid(at: now), "Require four palette colors")
         value.artworkPalette = [0, 0, 0, 0x1000000]
@@ -62,6 +71,30 @@ import Foundation
         check(policy.needsWrite(snapshot, force: true), "Explicit request can write")
         check(policy.reloadDelay(at: now) == 5, "Coalesce reload burst")
         check(policy.reloadDelay(at: now.addingTimeInterval(6)) == 0, "Next update eventually proceeds")
+        var changing = WidgetPublicationPolicy()
+        var candidate = snapshot
+        candidate.transitionArtwork = Data([1])
+        changing.record(candidate, reload: false)
+        check(changing.reloadDelay(at: now) == 3, "a provisional cover cannot spend the next reload immediately")
+        candidate.transitionArtwork = nil
+        candidate.artwork = Data([2])
+        candidate.generatedAt = now.addingTimeInterval(1)
+        changing.record(candidate, reload: false)
+        check(changing.reloadDelay(at: candidate.generatedAt) == 0, "a complete card cancels the provisional wait")
+        candidate.trackID = ""
+        changing.record(candidate, reload: false)
+        check(changing.reloadDelay(at: candidate.generatedAt) == 1.5, "a short sync message waits for valid controls")
+        changing.recordReload(at: now.addingTimeInterval(3))
+        candidate.trackID = "confirmed"
+        candidate.generatedAt = now.addingTimeInterval(3.25)
+        changing.record(candidate, reload: false)
+        check(changing.reloadDelay(at: candidate.generatedAt) == 0.25, "a displayed temporary message gets one prompt correction")
+        changing.recordReload(at: now.addingTimeInterval(3.5))
+        check(changing.reloadDelay(at: now.addingTimeInterval(4)) == 4.5, "normal coalescing resumes after the correction")
+        candidate.state = .sleeping; candidate.artwork = nil
+        candidate.generatedAt = now.addingTimeInterval(4)
+        changing.record(candidate, reload: false)
+        check(changing.reloadDelay(at: candidate.generatedAt) == 0, "privacy events never wait for artwork")
         value = snapshot; value.generatedAt = now.addingTimeInterval(601)
         check(policy.needsWrite(value), "Bounded cache renewal uses existing sampler")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("oruvi-widget-test-" + UUID().uuidString)

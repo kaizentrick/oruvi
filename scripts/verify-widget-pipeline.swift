@@ -156,6 +156,51 @@ import os
         model.setSuspended(false, source: .inactive)
         try await settle()
         check(store.read()?.title == "Video B" && model.needsPlayback, "Active session restores widget playback demand")
+        func musicSample(_ id: String, cover: Data? = nil) {
+            var sample: [String: Any] = ["status": "ok", "source": "com.apple.Music", "id": id, "title": id,
+                                         "artist": "QA", "album": "Album " + id, "duration": 140, "playing": true]
+            if let cover { sample["systemArtwork"] = cover }
+            model.apply(sample)
+        }
+        musicSample("one", cover: supersededCover)
+        try await settle()
+        guard let firstCard = store.read(), let firstCover = model.artwork, firstCard.artwork != nil else {
+            preconditionFailure("the first Music sample must publish a verified cover")
+        }
+        let firstColors = model.palette
+        model.apply(["status": "stopped"])
+        model.apply(["status": "notRunning"])
+        check(model.isResynchronizing && model.displayedCover === firstCover && model.track.id == "one",
+              "a short player dropout cannot clear the track or publish an empty player")
+        musicSample("one")
+        check(!model.isResynchronizing && model.artwork === firstCover, "a fresh sample recovers the same image without decoding it again")
+        musicSample("two", cover: supersededCover)
+        musicSample("three")
+        try await settle()
+        check(model.track.id == "three" && model.recordingSession != firstCard.session && model.artwork == nil &&
+              model.displayedCover === firstCover && model.palette == firstColors,
+              "rapid skips keep only the outgoing visuals and advance transport identity immediately")
+        check(store.read() == firstCard && controller.preview().value == firstCard,
+              "quick transitions never publish a placeholder between complete cards")
+        try await Task.sleep(for: .seconds(2))
+        let loading = store.read()
+        check(loading?.trackID == "three" && loading?.canControl == true && loading?.artwork == nil &&
+              loading?.transitionArtwork == firstCard.artwork && loading?.artworkPalette == firstCard.artworkPalette,
+              "a slow Music lookup releases current controls without mislabelling old pixels")
+        musicSample("three", cover: correctedCover)
+        try await settle()
+        let incoming = store.read()
+        check(incoming?.trackID == "three" && incoming?.transitionArtwork == nil && incoming?.artwork != nil &&
+              incoming?.artwork != firstCard.artwork && incoming?.artworkPalette != firstCard.artworkPalette &&
+              model.outgoingCover == nil && model.displayedCover === model.artwork,
+              "only the confirmed cover and its palette replace the outgoing pair")
+        musicSample("four")
+        check(model.outgoingCover != nil, "a new switch starts with the last verified image")
+        model.setSuspended(true, source: .locked)
+        try await settle()
+        check(model.outgoingCover == nil && store.read()?.state == .sleeping && store.read()?.displayedArtwork == nil,
+              "locking during a pending transition clears the widget immediately")
+        model.setSuspended(false, source: .locked)
         for source in ["com.apple.Music", "com.spotify.client"] {
             model.apply(["status": "ok", "source": source, "id": source, "title": "Song",
                          "artist": "Artist", "album": "Album", "duration": 100, "playing": true])
@@ -165,7 +210,14 @@ import os
             let beforeStop = store.read()
             check(beforeStop?.artwork != nil && beforeStop?.canControl == true, "Active music publishes artwork and controls")
             check(beforeStop?.album == "Album", "The large widget identifies the actual release")
-            model.apply(["status": "stopped"]); model.apply(["status": "stopped"])
+            model.apply(["status": "stopped"])
+            if source == PlayerSource.music.rawValue {
+                try await settle()
+                check(store.read()?.state == .ready && store.read()?.artwork == beforeStop?.artwork &&
+                      store.read()?.canControl == false, "pending stop keeps the cover but disables stale controls")
+                try await Task.sleep(for: .milliseconds(550))
+            }
+            model.apply(["status": "stopped"])
             try await settle()
             let idle = store.read()
             check(idle?.state == .idle && idle?.canControl == false && idle?.trackID.isEmpty == true, "Stopped music hides the previous track and disables playback")

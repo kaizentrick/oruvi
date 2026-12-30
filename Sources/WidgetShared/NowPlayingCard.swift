@@ -54,7 +54,7 @@ struct NowPlayingCard: View {
         case .systemSmall:
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    cover.frame(width: 38, height: 38)
+                    if let artwork { cover(artwork).frame(width: 38, height: 38) }
                     Spacer(minLength: 4)
                     standbyLink
                 }
@@ -65,13 +65,18 @@ struct NowPlayingCard: View {
         case .systemLarge:
             VStack(spacing: 9) {
                 header
-                cover.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let artwork {
+                    cover(artwork).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Spacer(minLength: 0)
+                }
                 heading.multilineTextAlignment(.center)
+                if artwork == nil { Spacer(minLength: 0) }
                 transport
             }
         default:
             HStack(spacing: 14) {
-                cover.frame(width: 94, height: 94)
+                if let artwork { cover(artwork).frame(width: 94, height: 94) }
                 VStack(alignment: .leading, spacing: 5) {
                     header
                     heading
@@ -116,23 +121,17 @@ struct NowPlayingCard: View {
         .invalidatableContent()
     }
 
-    private var cover: some View {
-        Group {
-            if let artwork {
-                Image(nsImage: artwork).resizable().widgetAccentedRenderingMode(.fullColor)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.06))
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        Image(systemName: "music.note")
-                            .font(.system(size: small ? 20 : 35, weight: .light)).foregroundStyle(.secondary)
-                    }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: large ? 16 : 9, style: .continuous))
-        .accessibilityLabel(snapshot.state == .idle && artwork != nil ? "Última portada reproducida" : "Portada de " + snapshot.title)
-        .privacySensitive(artwork != nil)
+    private func cover(_ image: NSImage) -> some View {
+        Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
+            .aspectRatio(contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: large ? 16 : 9, style: .continuous))
+            .accessibilityLabel(coverLabel)
+            .privacySensitive()
+    }
+
+    private var coverLabel: String {
+        if snapshot.transitionArtwork != nil { return "Cargando portada" }
+        return snapshot.state == .idle ? "Última portada reproducida" : "Portada de " + snapshot.title
     }
 
     private var standbyLink: some View {

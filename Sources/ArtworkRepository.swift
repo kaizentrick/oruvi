@@ -184,7 +184,7 @@ struct DecodedArtwork {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 960, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
         var pixels = [UInt8](repeating: 0, count: 24 * 24 * 4)
         let colors: [RGB] = pixels.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(data: bytes.baseAddress, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return RGB.dusk }
+            guard let context = CGContext(data: bytes.baseAddress, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return RGB.neutral }
             context.draw(image, in: CGRect(x: 0, y: 0, width: 24, height: 24))
             let pointer = bytes.bindMemory(to: UInt8.self)
             var bins: [Int: (Double, Double, Double, Int)] = [:]
@@ -200,7 +200,7 @@ struct DecodedArtwork {
                 if result.allSatisfy({ abs($0.r - c.r) + abs($0.g - c.g) + abs($0.b - c.b) > 0.30 }) { result.append(c) }
                 if result.count == 4 { break }
             }
-            guard let first = result.first else { return RGB.dusk }
+            guard let first = result.first else { return RGB.neutral }
             while result.count < 4 {
                 let k = [0.65, 0.85, 1.15, 0.75][result.count]
                 result.append(RGB(r: min(0.88, first.r * k + 0.05), g: min(0.88, first.g * k + 0.05), b: min(0.88, first.b * k + 0.05)))
