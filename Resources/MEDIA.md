@@ -42,7 +42,7 @@ La extensión no tiene red, Apple Events, cámara ni micrófono. No se envían t
 
 ## Firma y autorización del grupo
 
-La versión 0.14.1 y las compilaciones de prueba de GitHub usan firma ad hoc. El flujo de publicación requiere Developer ID y notarización de Apple. Al firmar con una identidad de Apple, el empaquetador asigna a Oruvi y a su extensión el mismo App Group, `<Team ID>.com.kaizentrick.Oruvi`, a partir del equipo de la firma.
+La edición comunitaria usa firma ad hoc y el grupo `group.com.kaizentrick.Oruvi` para la app y el widget, igual que las descargas de 0.14.1 y 0.15.0 beta. La edición con Developer ID requiere notarización de Apple y utiliza el grupo del equipo de firma, `<Team ID>.com.kaizentrick.Oruvi`.
 
 Sparkle usa Ed25519 para verificar el feed y el instalador. macOS controla por separado el acceso al App Group y puede pedir consentimiento para compartir datos según las políticas del equipo.
 

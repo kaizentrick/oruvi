@@ -9,7 +9,15 @@ VERSION="$(python3 -c 'import plistlib; print(plistlib.load(open("Resources/Info
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version.'; exit 1; }
 TAG="v$VERSION-b$BUILD"; NAME="Oruvi-$VERSION-arm64.dmg"; DMG="$ROOT/dist/$NAME"
 [[ -s "$DMG" && -s dist/appcast.xml ]] || { echo 'Faltan el DMG o el feed firmado.'; exit 1; }
-xcrun stapler validate "$DMG"
+DISTRIBUTION="${ORUVI_DISTRIBUTION:-notarized}"
+case "$DISTRIBUTION" in
+  notarized) xcrun stapler validate "$DMG" ;;
+  community)
+    [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/main ]] ||
+      { echo 'Community releases require an explicit dispatch on main.'; exit 1; }
+    ;;
+  *) echo 'Unknown distribution.'; exit 1 ;;
+esac
 # Never edit the signed XML or point Sparkle to a mutable download alias.
 python3 - "$REPO" "$TAG" "$BUILD" "$VERSION" "$DMG" <<'PY'
 import base64, pathlib, sys, xml.etree.ElementTree as E
@@ -33,6 +41,8 @@ WORK="$(mktemp -d "$ROOT/.tmp/codex/publish.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 check_release_order() {
   local latest
+  [[ "$(gh api "repos/$REPO/commits/main" --jq '.sha')" == "${GITHUB_SHA:?Missing commit}" ]] ||
+    { echo 'main changed during the build. Not promoting this commit.'; return 1; }
   if latest="$(gh api "repos/$REPO/releases/latest" --jq '.tag_name' 2> "$WORK/latest.err")"; then
     python3 scripts/appcast.py --check-release-order "$latest" "$TAG"
   elif ! grep -Fq 'HTTP 404' "$WORK/latest.err"; then
@@ -53,15 +63,21 @@ CHANGES="$(awk -v version="$VERSION" '$1 == "##" { if (found) exit; found = ($2 
   printf '1. Abre Oruvi.dmg y arrastra **Oruvi** a **Aplicaciones** (**Applications**). Si Finder detecta una copia existente, elige **Reemplazar**.\n'
   printf '2. Expulsa el DMG y abre Oruvi desde Aplicaciones.\n'
   printf '3. Si macOS solicita Automatización, concede el permiso para habilitar los controles de Apple Music o Spotify.\n\n'
-  printf 'En **Ajustes → Actualizaciones** puedes activar las actualizaciones automáticas. Sparkle verifica la firma antes de instalar.\n\n'
+  printf '### Si ya tienes Oruvi\n\n'
+  printf 'En **Ajustes → Actualizaciones** pulsa **Buscar actualizaciones…** o espera la comprobación automática. Con la descarga automática activada, Oruvi puede instalar la actualización al salir.\n\n'
+  printf 'Si vienes de la **beta 0.15.0** y el repositorio está vacío, escribe `%s` en **Repositorio público** y pulsa **Guardar repositorio** una vez. También puedes reemplazar la app con el DMG.\n\n' "$REPO"
+  if [[ "$DISTRIBUTION" == community ]]; then
+    printf '**Edición comunitaria sin Developer ID ni notarización de Apple.** Sparkle verifica las firmas del catálogo y del instalador. macOS puede pedir autorización al abrir la app. [Ver los pasos con capturas](https://github.com/%s/blob/%s/README.md#si-macos-bloquea-el-primer-inicio).\n\n' "$REPO" "$TAG"
+  else
+    printf 'Distribución firmada con Developer ID y notarizada.\n\n'
+  fi
   printf 'Incluye notch, Standby, Automático con Ahora suena, Apple Music y Spotify.\n\n'
   if [[ -n "$CHANGES" ]]; then
     printf '### Novedades en %s\n%s\n\n' "$VERSION" "$CHANGES"
   fi
   printf '### Widget nativo de macOS\n\n'
-  printf 'Abre Oruvi desde Aplicaciones al menos una vez. Después: **clic secundario en el escritorio → Editar widgets → Oruvi → Música y Standby**. Elige pequeño o mediano. Incluye portada, controles interactivos y enlace a Standby.\n\n'
-  printf 'Si el widget sigue vacío, abre **Ajustes → Widgets → Conectar y actualizar widgets**.\n\n'
-  printf 'Distribución firmada con Developer ID y notarizada.\n\n'
+  printf 'Abre Oruvi desde Aplicaciones. Haz clic secundario en el escritorio y elige **Editar widgets → Oruvi → Música y Standby**. Elige el tamaño pequeño, mediano o grande.\n\n'
+  printf 'Si el widget sigue vacío, abre **Ajustes → Widgets → Actualizar**. Si macOS te pide acceso a los datos compartidos, revisa el permiso para Oruvi.\n\n'
   printf 'Versión %s · compilación %s.\n' "$VERSION" "$BUILD"
 } > "$WORK/NOTES.md"
 

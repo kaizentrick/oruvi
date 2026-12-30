@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+# Keep the Sparkle seed out of the environment inherited by build tools and tests.
+update_signing_key="${ORUVI_SPARKLE_PRIVATE_KEY:-}"
+unset ORUVI_SPARKLE_PRIVATE_KEY
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
@@ -133,7 +136,7 @@ plutil -lint "$APP/Contents/Info.plist"
 python3 scripts/verify-icon.py --app "$APP" >&3
 codesign --force "${SIGN_OPTIONS[@]}" --entitlements "$BUILD/HostEntitlements.plist" --sign "${SIGN_IDENTITY:--}" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
-python3 scripts/verify-native-bundle.py "$APP" >&3
+python3 scripts/verify-native-bundle.py "$APP" "$REPOSITORY" >&3
 if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then bash scripts/verify-widget-registration.sh "$APP" >&3; fi
 if [[ "${1:-}" == --app-only ]]; then
     mkdir -p "$ROOT/dist"
@@ -170,7 +173,7 @@ fi
 mkdir -p "$BUILD/mount"
 hdiutil attach -readonly -nobrowse -mountpoint "$BUILD/mount" "$BUILD/$NAME"
 codesign --verify --deep --strict "$BUILD/mount/Oruvi.app"
-python3 scripts/verify-native-bundle.py "$BUILD/mount/Oruvi.app" >&3
+python3 scripts/verify-native-bundle.py "$BUILD/mount/Oruvi.app" "$REPOSITORY" >&3
 cmp -s "$APP/Contents/MacOS/Oruvi" "$BUILD/mount/Oruvi.app/Contents/MacOS/Oruvi"
 cmp -s LICENSE "$BUILD/mount/Oruvi.app/Contents/Resources/LICENSE.txt"
 cmp -s Resources/Installer.dsstore "$BUILD/mount/.DS_Store"
@@ -186,9 +189,10 @@ iconutil -c iconset -o "$BUILD/installer.iconset" "$BUILD/mount/Oruvi.app/Conten
 hdiutil detach "$BUILD/mount"
 # Updates require the maintainer key. Never publish a feed for an unsigned archive.
 KEY_FILE="${ORUVI_KEY_FILE:-$ROOT/.private/sparkle.key}"
-if [[ -n "${ORUVI_SPARKLE_PRIVATE_KEY:-}" ]]; then
-    umask 077; KEY_FILE="$BUILD/signing.key"; printf '%s' "$ORUVI_SPARKLE_PRIVATE_KEY" > "$KEY_FILE"
+if [[ -n "$update_signing_key" ]]; then
+    umask 077; KEY_FILE="$BUILD/signing.key"; printf '%s' "$update_signing_key" > "$KEY_FILE"
 fi
+unset update_signing_key
 if [[ -f "$KEY_FILE" ]]; then
     SIGNATURE="$("$DEPS/bin/sign_update" --ed-key-file "$KEY_FILE" -p "$BUILD/$NAME")"
     "$DEPS/bin/sign_update" --ed-key-file "$KEY_FILE" --verify "$BUILD/$NAME" "$SIGNATURE"

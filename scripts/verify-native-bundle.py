@@ -18,6 +18,19 @@ assert host['CFBundleVersion'] == widget['CFBundleVersion']
 assert host['CFBundleShortVersionString'] == widget['CFBundleShortVersionString']
 assert any('oruvi' in entry.get('CFBundleURLSchemes',[]) for entry in host['CFBundleURLTypes'])
 assert host['OruviWidgetAppGroup'] == widget['OruviWidgetAppGroup']
+key = (pathlib.Path(__file__).resolve().parents[1]/'Resources/UpdatePublicKey.pub').read_text().strip()
+assert host['SUPublicEDKey'] == key, 'Unexpected Sparkle public key'
+assert host['SUVerifyUpdateBeforeExtraction'] is True and host['SURequireSignedFeed'] is True
+assert host['SUEnableAutomaticChecks'] is True and host['SUAutomaticallyUpdate'] is True
+assert host['SUScheduledCheckInterval'] > 0
+if len(sys.argv) == 3:
+    repo = sys.argv[2]
+    if repo:
+        assert host.get('OruviUpdateRepository') == repo, 'Missing or wrong update repository'
+        assert host.get('SUFeedURL') == f'https://github.com/{repo}/releases/latest/download/appcast.xml', 'Wrong Sparkle feed'
+        print('PASS: automatic updates, signed feed and archive checks enabled for', repo)
+    else:
+        assert 'OruviUpdateRepository' not in host and 'SUFeedURL' not in host, 'Unexpected feed on test build'
 for bundle, executable in [(app,'Oruvi'),(extension,'OruviWidgets')]:
     binary = bundle/'Contents/MacOS'/executable
     assert binary.is_file() and binary.stat().st_size > 0

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 — Portadas, letras y widgets al cambiar de canción
+
+- La portada y el fondo se conservan hasta que llega la siguiente imagen. Ambos cambian juntos, sin la carátula de nota musical ni los colores inventados. Si falta la imagen, el reproductor se adapta al espacio disponible.
+- Oruvi comprueba la canción, el artista, la edición y la duración antes de mostrar las letras. Al saltar de pista descarta las respuestas anteriores. Cuando no hay letra, el reproductor se centra en la vista Música.
+- Apple Music recupera la posición después de una pausa breve de carga y los widgets esperan los datos de la nueva pista antes de pedir una recarga.
+- En **Ajustes → Widgets** puedes comparar tres tamaños, elegir el fondo y decidir si conservas la última portada al detener la música.
+- Standby libera su vista al cerrarse y Oruvi reduce el trabajo en segundo plano.
+
 ## 0.15.0 — Estabilidad del reproductor, Standby y widgets
 
 - **Reproducción y letras.** El arrastre de la barra queda ligado a la pista en la que empezó. Las letras y portadas descartadas dejan de ocupar la cola de consultas al cambiar de pista o de vista.

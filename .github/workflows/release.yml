@@ -11,6 +11,15 @@ on:
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
+    inputs:
+      distribution:
+        description: 'Community signs with Sparkle only. Notarized also requires Apple Developer ID.'
+        required: true
+        type: choice
+        default: notarized
+        options:
+          - notarized
+          - community
 
 permissions:
   contents: read
@@ -28,28 +37,49 @@ jobs:
       contents: write
     env:
       ORUVI_REPOSITORY: ${{ github.repository }}
+      ORUVI_DISTRIBUTION: ${{ inputs.distribution || 'notarized' }}
     steps:
       - name: Check out the exact trusted commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check release credentials
+        id: plan
         env:
-          ORUVI_SPARKLE_PRIVATE_KEY: ${{ secrets.ORUVI_SPARKLE_PRIVATE_KEY }}
-          ORUVI_DEVELOPER_ID_P12: ${{ secrets.ORUVI_DEVELOPER_ID_P12 }}
-          ORUVI_DEVELOPER_ID_PASSWORD: ${{ secrets.ORUVI_DEVELOPER_ID_PASSWORD }}
-          ORUVI_NOTARY_APPLE_ID: ${{ secrets.ORUVI_NOTARY_APPLE_ID }}
-          ORUVI_NOTARY_PASSWORD: ${{ secrets.ORUVI_NOTARY_PASSWORD }}
+          HAS_SPARKLE: ${{ secrets.ORUVI_SPARKLE_PRIVATE_KEY != '' }}
+          HAS_CERT: ${{ secrets.ORUVI_DEVELOPER_ID_P12 != '' }}
+          HAS_CERT_PASSWORD: ${{ secrets.ORUVI_DEVELOPER_ID_PASSWORD != '' }}
+          HAS_NOTARY: ${{ secrets.ORUVI_NOTARY_APPLE_ID != '' }}
+          HAS_NOTARY_PASSWORD: ${{ secrets.ORUVI_NOTARY_PASSWORD != '' }}
         run: |
-          for name in ORUVI_SPARKLE_PRIVATE_KEY ORUVI_DEVELOPER_ID_P12 ORUVI_DEVELOPER_ID_PASSWORD ORUVI_NOTARY_APPLE_ID ORUVI_NOTARY_PASSWORD; do
-            [[ -n "${!name}" ]] || { echo "::error::Missing release secret $name"; exit 1; }
-          done
+          set -euo pipefail
+          [[ "$HAS_SPARKLE" == true ]] || { echo '::error::Missing Sparkle signing key'; exit 1; }
+          case "$ORUVI_DISTRIBUTION" in
+            notarized)
+              if [[ "$GITHUB_EVENT_NAME" == push && "$HAS_CERT:$HAS_CERT_PASSWORD:$HAS_NOTARY:$HAS_NOTARY_PASSWORD" == false:false:false:false ]]; then
+                echo '::notice::Validating main only. Use the explicit community dispatch to publish without Apple notarization.'
+                exit 0
+              fi
+              [[ "$HAS_CERT:$HAS_CERT_PASSWORD:$HAS_NOTARY:$HAS_NOTARY_PASSWORD" == true:true:true:true ]] ||
+                { echo '::error::Missing Apple release credentials. Refusing to change distribution.'; exit 1; }
+              ;;
+            community) [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
           printf 'ORUVI_BUILD_NUMBER=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - name: Audit the public source and validate behavior
         run: |
           python3 scripts/audit-source.py
           bash scripts/check.sh
+      - name: Build and sign the community update with Sparkle
+        if: steps.plan.outputs.publish == 'true' && env.ORUVI_DISTRIBUTION == 'community'
+        env:
+          ORUVI_SPARKLE_PRIVATE_KEY: ${{ secrets.ORUVI_SPARKLE_PRIVATE_KEY }}
+          SIGN_IDENTITY: '-'
+        run: bash scripts/build.sh
       - name: Sign, notarize and verify the installer
+        if: steps.plan.outputs.publish == 'true' && env.ORUVI_DISTRIBUTION == 'notarized'
         env:
           ORUVI_SPARKLE_PRIVATE_KEY: ${{ secrets.ORUVI_SPARKLE_PRIVATE_KEY }}
           ORUVI_DEVELOPER_ID_P12: ${{ secrets.ORUVI_DEVELOPER_ID_P12 }}
@@ -90,6 +120,7 @@ jobs:
           umask "$original_umask"
           SIGN_IDENTITY="$identity" NOTARY_PROFILE=oruvi-release NOTARY_KEYCHAIN="$keychain" bash scripts/build.sh
       - name: Publish complete release
+        if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-release.sh

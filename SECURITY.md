@@ -8,6 +8,8 @@ Solo un push en main o una ejecución manual de su workflow publica. No se deben
 
 Las dependencias binarias se descargan desde un release oficial fijo y se comprueba su SHA-256 antes de extraerlas. Las actualizaciones se suben como borrador y no se marcan públicas hasta que ambos archivos estén disponibles.
 
-La firma Ed25519 no equivale a una notarización Apple. Configura Developer ID y notarización antes de presentar una distribución como verificada por Apple. La variante ad hoc es una compilación de desarrollo y no modifica la seguridad global de macOS.
+La edición comunitaria requiere seleccionar `community` expresamente en GitHub Actions sobre `main`. La app y el widget usan firma ad hoc. El catálogo y el DMG requieren las firmas Ed25519 de Sparkle. Esta edición carece de Developer ID y notarización de Apple. Si macOS solicita autorización, comprueba el origen del instalador y conserva activas las protecciones del sistema.
+
+La publicación `notarized` requiere las credenciales de Apple y verifica el ticket de notarización. Una falla de firma o de notarización detiene esa publicación. Sin credenciales de Apple, un push solo ejecuta las validaciones.
 
 No publiques reportes que contengan claves privadas, credenciales, archivos de preferencias personales o letras comerciales. Ante una sospecha de exposición de la clave, detén el workflow y planifica la rotación con las reglas de Sparkle; no reemplaces únicamente la clave pública.

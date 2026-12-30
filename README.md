@@ -5,7 +5,7 @@
 <p align="center">Controla tu música desde el notch y convierte tu Mac en un reloj con música y letras a pantalla completa.</p>
 
 <p align="center">
-  <a href="https://github.com/kaizentrick/oruvi/releases/download/v0.15.0-beta.1/Oruvi.dmg"><strong>Descargar Oruvi 0.15.0 beta</strong></a>
+  <a href="https://github.com/kaizentrick/oruvi/releases/latest/download/Oruvi.dmg"><strong>Descargar Oruvi para Mac</strong></a>
   · <a href="https://github.com/kaizentrick/oruvi/releases">Versiones</a>
   · <a href=".github/CONTRIBUTING.md">Contribuir</a>
 </p>
@@ -22,19 +22,29 @@
 
 ![Standby de Oruvi con la portada de Hybrid Theory, controles y letras sincronizadas de In the End](.github/media/standby.jpg)
 
+## Actualizar Oruvi
+
+La versión **0.16.0** conserva la portada y el fondo mientras carga la siguiente canción. También mejora la sincronización de letras y añade tres tamaños de vista previa en **Ajustes → Widgets**.
+
+Si ya tienes Oruvi, abre **Ajustes → Actualizaciones**.
+
+1. Si **Repositorio público** está vacío, como ocurre en la **beta 0.15.0**, escribe `kaizentrick/oruvi` y pulsa **Guardar repositorio**. Solo necesitas hacerlo una vez.
+2. Deja activadas **Buscar versiones nuevas automáticamente** y **Descargar e instalar al salir cuando sea posible**.
+3. Para comprobarlo ahora, pulsa **Buscar actualizaciones…**. También puedes esperar a la siguiente comprobación. Si la actualización está lista, Oruvi puede instalarla cuando salgas de la app.
+
+La versión 0.14.1 y la 0.16.0 ya incluyen el repositorio. Si prefieres actualizar a mano, sigue los pasos de instalación y elige **Reemplazar**.
+
 ## Instalar Oruvi
 
-1. [Descarga **Oruvi.dmg**](https://github.com/kaizentrick/oruvi/releases/download/v0.15.0-beta.1/Oruvi.dmg). No necesitas una cuenta de GitHub.
+1. [Descarga **Oruvi.dmg**](https://github.com/kaizentrick/oruvi/releases/latest/download/Oruvi.dmg). No necesitas una cuenta de GitHub.
 2. Abre el DMG y arrastra **Oruvi** al icono de **Aplicaciones** (puede aparecer como **Applications**). Si Finder detecta una copia existente, elige **Reemplazar**.
 3. Expulsa el DMG y abre **Oruvi** desde **Aplicaciones**.
 
 Acerca el puntero al borde superior para abrir el notch. Para usar Standby, elige **Activar pantalla completa** en el menú de Oruvi. Si macOS solicita permiso de Automatización, concédelo para habilitar los controles de Apple Music o Spotify.
 
-La beta se instala manualmente. El canal estable usa Sparkle para verificar y descargar las actualizaciones desde **Ajustes → Actualizaciones**.
-
 ### Si macOS bloquea el primer inicio
 
-La beta se distribuye sin Developer ID ni notarización. Si abriste Oruvi desde **Aplicaciones** y macOS dice que no pudo verificarla, puedes autorizar la copia que descargaste de este repositorio. Estas capturas muestran el proceso con el DMG publicado.
+La edición comunitaria se distribuye sin Developer ID ni notarización de Apple. Sparkle verifica la firma del catálogo y del instalador al actualizar. Si macOS bloquea la apertura, comprueba el origen del archivo y continúa solo si confías en esta copia. Las capturas muestran el proceso en macOS.
 
 **1. Cierra el aviso con Listo.** Deja Oruvi en **Aplicaciones**.
 
@@ -50,7 +60,7 @@ La beta se distribuye sin Developer ID ni notarización. Si abriste Oruvi desde 
 
 Si el botón no aparece, intenta abrir Oruvi otra vez **desde Aplicaciones** y vuelve enseguida a **Privacidad y seguridad**. Si tu Mac está administrada, la política del equipo puede impedir la excepción. [Guía de Apple](https://support.apple.com/es-mx/102445)
 
-Puedes comprobar la integridad del DMG con **SHA256SUMS.txt** en las [notas de la beta](https://github.com/kaizentrick/oruvi/releases/tag/v0.15.0-beta.1).
+Puedes comprobar la integridad del DMG con **SHA256SUMS.txt** en la [última versión publicada](https://github.com/kaizentrick/oruvi/releases/latest).
 
 ## Explora Oruvi
 
@@ -142,7 +152,7 @@ El widget no está ejecutándose continuamente: WidgetKit representa instantáne
 
 Para compartir datos entre procesos se conserva una instantánea local en la caché del App Group. Incluye el estado, los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y su paleta. En **Ajustes → Widgets** puedes comparar los tres tamaños, elegir el fondo y decidir si conservas la última portada al detener Apple Music o Spotify. El archivo se sobrescribe de forma atómica, caduca y se elimina al cerrar Oruvi. WidgetKit también administra sus propias representaciones. La extensión no tiene permisos de red, Apple Events, cámara o micrófono.
 
-En **Ajustes → Widgets** se muestran instrucciones y se detectan los widgets añadidos. La 0.14.1 puede pedir acceso a datos compartidos por su firma ad hoc. Las versiones nuevas firman la app y su extensión con el mismo equipo de Apple para que compartan el contenedor de reproducción. Detalles en [Resources/MEDIA.md](Resources/MEDIA.md).
+En **Ajustes → Widgets** puedes comparar tamaños, elegir el fondo y conservar la última portada al detener la reproducción. macOS puede pedir acceso a datos compartidos para conectar la app y la extensión. Detalles en [Resources/MEDIA.md](Resources/MEDIA.md).
 
 ## Widgets del notch
 
@@ -184,11 +194,11 @@ La protección multimedia y la opción conservadora de navegadores se mantienen.
 
 Usa **Buscar actualizaciones** en Oruvi. Sparkle comprueba el feed y el archivo con Ed25519. El enlace humano fijo descarga `Oruvi.dmg`; el feed usa el DMG numerado de una release concreta, no ese alias. No borres releases publicadas que puedan necesitar versiones anteriores.
 
-Los PR ejecutan comprobaciones y compilación completa en GitHub con `ORUVI_REPOSITORY=''`, sin secretos ni publicación. Solo `main` publica: valida, compila, verifica, firma y sube todos los recursos antes de hacer Latest. Un fallo no sustituye el instalador anterior. Los cambios de documentación no empaquetada no consumen una compilación.
+Los PR ejecutan comprobaciones y compilación completa en GitHub con `ORUVI_REPOSITORY=''`, sin secretos ni publicación. Solo `main` puede publicar. El flujo valida el instalador y las firmas antes de promover la versión a **Latest**.
 
 Para compilar una copia de desarrollo, sigue la [guía para contribuir](.github/CONTRIBUTING.md).
 
-`bash scripts/configure-downloads.sh` permite publicar desde el Terminal del mantenedor usando su sesión normal de GitHub CLI. No evade restricciones de acceso ni cambia otros repositorios.
+Para publicar la edición comunitaria, el mantenedor ejecuta **Actions → Build and publish Oruvi → Run workflow** en `main` y elige `community`. La opción `notarized` exige las credenciales de Apple. Sin ellas, un push a `main` solo valida el código.
 
 **Conserva una copia cifrada de `.private/sparkle.key`.** La app contiene la clave pública y GitHub Actions usa `ORUVI_SPARKLE_PRIVATE_KEY` para firmar el instalador y su catálogo. Para firmar y notarizar con Apple, el flujo usa `ORUVI_DEVELOPER_ID_P12` (PKCS#12 en base64), `ORUVI_DEVELOPER_ID_PASSWORD`, `ORUVI_NOTARY_APPLE_ID` y `ORUVI_NOTARY_PASSWORD` (contraseña específica de la app).
 
