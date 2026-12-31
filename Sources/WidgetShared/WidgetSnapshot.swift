@@ -6,6 +6,11 @@ enum OruviWidgetIdentity {
     static let extensionID = "com.kaizentrick.Oruvi.Widgets"
     static let appGroup = "group.com.kaizentrick.Oruvi"
     static let requested = "com.kaizentrick.Oruvi.widget.requested"
+    static let received = "com.kaizentrick.Oruvi.widget.received"
+    static func receipt(for date: Date) -> String {
+        // Only an opaque publication timestamp, never track or control data.
+        String(date.timeIntervalSinceReferenceDate.bitPattern, radix: 16)
+    }
     static let standbyURL = URL(string: "oruvi://standby")!
     static let playerURL = URL(string: "oruvi://player")!
     static let musicURL = URL(string: "oruvi://player/music")!
@@ -106,30 +111,44 @@ enum WidgetSnapshotRead: Equatable, Sendable {
     }
 }
 
-struct WidgetSnapshotStore: Sendable {
-    let directory: URL?
-    init(directory: URL?) { self.directory = directory }
+enum WidgetSnapshotStore: Sendable, Equatable {
+    case container(URL), memory(WidgetMemory), unavailable
+
+    init(directory: URL?) { self = directory.map(Self.container) ?? .unavailable }
     static func shared() -> Self {
         let group = Bundle.main.object(forInfoDictionaryKey: "OruviWidgetAppGroup") as? String ?? OruviWidgetIdentity.appGroup
-        // Use the OS-authorized container only. Never fall back to another app's
-        // container, Full Disk Access, a public folder or a localhost web server.
+        if group.hasPrefix("group.") {
+            return WidgetMemory(group: group).map(Self.memory) ?? .unavailable
+        }
+        // Team-signed builds use the matching, OS-authorized group container.
         let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
         return Self(directory: root?.appendingPathComponent("Library/Caches/OruviWidget", isDirectory: true))
     }
-    var file: URL? { directory?.appendingPathComponent("now-playing.json") }
+    var file: URL? {
+        guard case .container(let directory) = self else { return nil }
+        return directory.appendingPathComponent("now-playing.json")
+    }
     func load(at date: Date = Date()) -> WidgetSnapshotRead {
-        guard let file else { return .unavailable }
         do {
-            let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  let size = values.fileSize, size > 0, size <= WidgetSnapshot.maximumFileBytes else { return .invalid }
-            let data = try Data(contentsOf: file)
+            let data: Data
+            if case .memory(let memory) = self {
+                guard let bytes = try memory.read() else { return .missing }
+                data = bytes
+            } else {
+                guard let file else { return .unavailable }
+                let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true,
+                      let size = values.fileSize, size > 0, size <= WidgetSnapshot.maximumFileBytes else { return .invalid }
+                data = try Data(contentsOf: file)
+            }
             guard data.count <= WidgetSnapshot.maximumFileBytes,
                   let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else { return .invalid }
             guard snapshot.isValid(at: date) else {
                 return snapshot.isValid(at: snapshot.generatedAt) && date.timeIntervalSince(snapshot.generatedAt) > WidgetSnapshot.maximumAge ? .expired : .invalid
             }
             return .value(snapshot)
+        } catch StoreError.invalidSnapshot {
+            return .invalid
         } catch {
             let error = error as NSError
             if error.domain == NSCocoaErrorDomain && [NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains(error.code) { return .missing }
@@ -142,9 +161,10 @@ struct WidgetSnapshotStore: Sendable {
     }
     func write(_ snapshot: WidgetSnapshot) throws {
         guard snapshot.isValid(at: Date()) else { throw StoreError.invalidSnapshot }
-        guard let directory, let file else { throw StoreError.unavailable }
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= WidgetSnapshot.maximumFileBytes else { throw StoreError.oversized }
+        if case .memory(let memory) = self { return try memory.write(data) }
+        guard case .container(let directory) = self, let file else { throw StoreError.unavailable }
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -155,7 +175,10 @@ struct WidgetSnapshotStore: Sendable {
         var excluded = URLResourceValues(); excluded.isExcludedFromBackup = true
         var target = directory; try? target.setResourceValues(excluded)
     }
-    func clear() { if let file { try? FileManager.default.removeItem(at: file) } }
+    func clear() {
+        if case .memory(let memory) = self { memory.clear() }
+        if let file { try? FileManager.default.removeItem(at: file) }
+    }
     enum StoreError: Error { case unavailable, invalidSnapshot, oversized }
 }
 

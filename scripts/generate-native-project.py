@@ -39,6 +39,8 @@ common = dict(SDKROOT='macosx', MACOSX_DEPLOYMENT_TARGET='26.0', ARCHS='arm64', 
 
 def config(identifier, **extra):
     values = dict(common); values.update(extra)
+    if identifier == 'widget':
+        values['SWIFT_OBJC_BRIDGING_HEADER'] = str(root/'Sources/WidgetShared/WidgetMemory.h')
     release = obj(identifier+':release', isa='XCBuildConfiguration', name='Release', buildSettings=values)
     return obj(identifier+':configs', isa='XCConfigurationList', buildConfigurations=[release], defaultConfigurationIsVisible=0, defaultConfigurationName='Release')
 

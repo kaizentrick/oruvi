@@ -38,13 +38,13 @@ struct NativeWidgetSettings: View {
         }
         Section("Conexión") {
             HStack(spacing: 10) {
-                Image(systemName: widgets.sharingVerified ? "checkmark.circle.fill" : "square.grid.2x2")
-                    .foregroundStyle(widgets.sharingVerified ? Color.green : Color.secondary)
+                Image(systemName: widgets.deliveryConfirmed ? "checkmark.circle.fill" : "square.grid.2x2")
+                    .foregroundStyle(widgets.deliveryConfirmed ? Color.green : Color.secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(widgets.status).fixedSize(horizontal: false, vertical: true)
-                    if widgets.sharingVerified, let date = widgets.lastPublishedAt {
-                        Text("Última sincronización · " + date.formatted(date: .omitted, time: .standard))
+                    if widgets.sharingVerified, let date = widgets.lastReceivedPublication {
+                        Text("Última lectura del widget · " + date.formatted(date: .omitted, time: .standard))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -53,7 +53,7 @@ struct NativeWidgetSettings: View {
                     .help("Conectar y actualizar widgets sin iniciar ni pausar la reproducción")
                     .accessibilityIdentifier("widgets.refresh")
             }
-            Text("macOS decide cuándo actualiza el escritorio. Si el widget se queda atrás, pulsa Actualizar. Tu música seguirá como está.")
+            Text("Si el widget se queda atrás, pulsa Actualizar. Oruvi revisará la conexión sin interrumpir la música.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

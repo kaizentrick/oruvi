@@ -24,7 +24,7 @@
 
 ## Actualizar Oruvi
 
-La versión **0.16.0** conserva la portada y el fondo mientras carga la siguiente canción. También mejora la sincronización de letras y añade tres tamaños de vista previa en **Ajustes → Widgets**.
+La versión **0.16.1** corrige el problema que dejaba el widget vacío después de actualizar. Puedes dejarlo en su sitio y consultar la última lectura de la canción y la portada en **Ajustes → Widgets**.
 
 Si ya tienes Oruvi, abre **Ajustes → Actualizaciones**.
 
@@ -32,7 +32,7 @@ Si ya tienes Oruvi, abre **Ajustes → Actualizaciones**.
 2. Deja activadas **Buscar versiones nuevas automáticamente** y **Descargar e instalar al salir cuando sea posible**.
 3. Para comprobarlo ahora, pulsa **Buscar actualizaciones…**. También puedes esperar a la siguiente comprobación. Si la actualización está lista, Oruvi puede instalarla cuando salgas de la app.
 
-La versión 0.14.1 y la 0.16.0 ya incluyen el repositorio. Si prefieres actualizar a mano, sigue los pasos de instalación y elige **Reemplazar**.
+La versión 0.14.1 y las versiones a partir de la 0.16.0 ya incluyen el repositorio. Si prefieres actualizar a mano, sigue los pasos de instalación y elige **Reemplazar**.
 
 ## Instalar Oruvi
 
@@ -82,7 +82,7 @@ Standby se capturó mientras Apple Music reproducía **In the End**, de **LINKIN
 3. Busca **Oruvi**, selecciona **Música y Standby** y elige el tamaño pequeño, mediano o grande.
 4. En el notch, abre **Música**, conecta tu reproductor y empieza a reproducir. El widget toma la pista activa de Oruvi.
 
-Si aparece un aviso de datos compartidos, concede acceso a Oruvi para que el widget pueda leer el estado del reproductor. Si la tarjeta sigue vacía, abre **Ajustes → Widgets → Actualizar**. macOS gestiona la colocación y el ritmo de refresco.
+Si la tarjeta sigue vacía después de una actualización, abre **Ajustes → Widgets → Actualizar**. Oruvi comprueba si quedó cargada una extensión anterior y solicita a macOS una nueva lectura. Puedes dejar el widget en su sitio.
 
 ## Participa
 
@@ -150,9 +150,9 @@ Los controles utilizan App Intents en el proceso de Oruvi. El widget refleja el 
 
 El widget no está ejecutándose continuamente: WidgetKit representa instantáneas y decide sus refrescos. Oruvi solicita actualización al cambiar el contenido, agrupa ráfagas y no escribe por cada segundo de progreso. No se garantiza portada instantánea en cada cambio; los controles validan sesión, pista y selección antes de actuar sobre un estado atrasado.
 
-Para compartir datos entre procesos se conserva una instantánea local en la caché del App Group. Incluye el estado, los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y su paleta. En **Ajustes → Widgets** puedes comparar los tres tamaños, elegir el fondo y decidir si conservas la última portada al detener Apple Music o Spotify. El archivo se sobrescribe de forma atómica, caduca y se elimina al cerrar Oruvi. WidgetKit también administra sus propias representaciones. La extensión no tiene permisos de red, Apple Events, cámara o micrófono.
+Desde la 0.16.1, la edición comunitaria comparte por memoria local el estado actual, los metadatos y una miniatura JPEG de hasta 384 píxeles con su paleta. La instantánea caduca y se elimina al cerrar Oruvi. WidgetKit administra sus propias representaciones. La extensión no tiene permisos de red, Apple Events, cámara o micrófono.
 
-En **Ajustes → Widgets** puedes comparar tamaños, elegir el fondo y conservar la última portada al detener la reproducción. macOS puede pedir acceso a datos compartidos para conectar la app y la extensión. Detalles en [Resources/MEDIA.md](Resources/MEDIA.md).
+En **Ajustes → Widgets** puedes comparar los tres tamaños, elegir el fondo, conservar la última portada al detener la reproducción y consultar la última lectura confirmada por el widget. Consulta los [detalles de sincronización](Resources/MEDIA.md).
 
 ## Widgets del notch
 
@@ -218,6 +218,6 @@ La licencia propia no transfiere derechos sobre letras, música, imágenes, tipo
 
 Desde 0.12.0, actualizar desde Ajustes solicita también la recarga del widget. La renovación periódica mantiene vigente su timeline aunque la canción siga pausada. Los errores de acceso conservan su explicación y el contenido caduca en su plazo real.
 
-Si el widget no recibe datos, abre **Oruvi → Widgets de macOS → Conectar y actualizar widgets**. Si aparece un aviso de datos compartidos, autoriza Oruvi. Los detalles de autorización están en [Resources/MEDIA.md](Resources/MEDIA.md).
+Si el widget no recibe datos, abre **Oruvi → Widgets de macOS → Actualizar**. El botón revisa la conexión sin iniciar ni pausar la música.
 
 </details>

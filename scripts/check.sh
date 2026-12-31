@@ -24,11 +24,12 @@ xcrun swiftc -O -whole-module-optimization -warnings-as-errors -swift-version 5 
 xcrun swiftc -O -whole-module-optimization -warnings-as-errors -swift-version 5 -parse-as-library \
     Sources/SystemMediaCore.swift Sources/SystemMediaBridge.swift Sources/PlaybackSelection.swift scripts/verify-system-media.swift -o "$WORK/verify-system-media"
 "$WORK/verify-system-media"
+WIDGET=(-import-objc-header Sources/WidgetShared/WidgetMemory.h Sources/WidgetShared/WidgetMemory.swift Sources/WidgetShared/WidgetSnapshot.swift)
 xcrun swiftc -O -whole-module-optimization -warnings-as-errors -swift-version 5 -parse-as-library \
-    Sources/WidgetShared/WidgetSnapshot.swift Sources/WidgetShared/WidgetRoute.swift scripts/verify-widgetkit.swift -o "$WORK/verify-widgetkit"
+    "${WIDGET[@]}" Sources/WidgetShared/WidgetRoute.swift scripts/verify-widgetkit.swift -o "$WORK/verify-widgetkit"
 "$WORK/verify-widgetkit"
 xcrun swiftc -O -whole-module-optimization -warnings-as-errors -swift-version 5 -parse-as-library \
-    Sources/WidgetShared/WidgetSnapshot.swift scripts/verify-widget-recovery.swift -o "$WORK/verify-widget-recovery"
+    "${WIDGET[@]}" Sources/WidgetExtensionRecovery.swift scripts/verify-widget-recovery.swift -o "$WORK/verify-widget-recovery"
 "$WORK/verify-widget-recovery"
 xcrun swiftc -O -whole-module-optimization -warnings-as-errors -swift-version 5 -parse-as-library \
     Sources/CodexUsage.swift Sources/CodexUsageBridge.swift Sources/CursorUsage.swift \

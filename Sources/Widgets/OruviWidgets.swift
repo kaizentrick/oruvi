@@ -25,14 +25,28 @@ struct OruviWidgetProvider: TimelineProvider {
             Notification.Name(OruviWidgetIdentity.requested), object: nil, userInfo: nil, deliverImmediately: true)
         // Give the running host one bounded, asynchronous opportunity to publish.
         // Reading before the hint used to archive the empty state for 15 minutes.
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6) {
+        let queue = DispatchQueue.global(qos: .utility)
+        func finish(_ result: WidgetSnapshotRead) {
             let now = Date()
-            let value = current(at: now)
+            let value = result.presentation(at: now)
+            if case .value(let snapshot) = result {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Notification.Name(OruviWidgetIdentity.received), object: OruviWidgetIdentity.receipt(for: snapshot.generatedAt),
+                    userInfo: nil, deliverImmediately: true)
+            }
             var entries = [OruviWidgetEntry(date: now, snapshot: value)]
             if let expiry = WidgetTimelinePolicy.expiry(of: value, at: now) {
                 entries.append(OruviWidgetEntry(date: expiry, snapshot: WidgetSnapshotRead.expired.presentation(at: expiry)))
             }
             completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
+        }
+        queue.asyncAfter(deadline: .now() + 0.6) {
+            let store = WidgetSnapshotStore.shared()
+            let result = store.load()
+            // A reader can race the brief gap between two immutable objects.
+            if case .memory = store, result == .missing {
+                queue.asyncAfter(deadline: .now() + 0.15) { finish(store.load()) }
+            } else { finish(result) }
         }
     }
     private func current(at date: Date = Date()) -> WidgetSnapshot {

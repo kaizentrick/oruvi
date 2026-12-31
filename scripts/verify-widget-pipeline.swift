@@ -33,6 +33,12 @@ import os
         check(store.read()?.displaySourceName == "Ahora suena", "The widget source label omits the automatic selection mode")
         check(store.read()?.playing == true, "Playback state crosses actual async pipeline")
         check(reloads == 1, "First reload occurs only after verified write")
+        check(!controller.deliveryConfirmed, "Self-read alone is not evidence of a widget read")
+        controller.confirmDelivery("stale")
+        check(!controller.deliveryConfirmed, "An unknown receipt cannot confirm a publication")
+        let firstReceipt = OruviWidgetIdentity.receipt(for: store.read()!.generatedAt)
+        controller.confirmDelivery(firstReceipt)
+        check(controller.deliveryConfirmed, "Widget confirms the exact serialized publication")
         let playingChange = DispatchSemaphore(value: 0)
         withObservationTracking { _ = model.playbackIsPlaying } onChange: { playingChange.signal() }
         model.anchor = PlaybackAnchor(position: 20, uptime: ProcessInfo.processInfo.systemUptime, duration: 100, playing: true)
@@ -56,6 +62,8 @@ import os
         controller.renewForVerification()
         try await Task.sleep(for: .seconds(6))
         check(reloads == 2, "Unchanged heartbeat renews the visible timeline before its expiry")
+        controller.confirmDelivery(firstReceipt)
+        check(!controller.deliveryConfirmed, "Late receipt cannot confirm a newer publication")
         let colorspace = CGColorSpaceCreateDeviceRGB()
         let bitmap = CGContext(data: nil, width: 384, height: 384, bitsPerComponent: 8, bytesPerRow: 0, space: colorspace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         bitmap.setFillColor(CGColor(gray: 0.4, alpha: 1)); bitmap.fill(CGRect(x:0,y:0,width:384,height:384))
@@ -412,6 +420,56 @@ import os
         check(restored.isEmpty && widgetModel.activePlayer == .music && widgetReads.withLock { $0 } == 3 &&
               widgetModel.notchPlayerPreference == .automatic,
               "Explicit widget recovery retries Automation without switching the saved selector")
+
+        // Drive the actual App Intent handler against a private two-track player.
+        // A stale card must not send a command even when the player is still running.
+        let queue = OSAllocatedUnfairLock(initialState: (track: 1, playing: true, commands: [String]()))
+        let transport = PlayerRouter(isRunning: { $0 == .music }, readNative: { _ in
+            let player = queue.withLock { $0 }
+            return ["status": "ok", "id": "id-\(player.track)", "title": "Song \(player.track)",
+                    "artist": "Test", "playing": player.playing, "duration": 130, "position": 1]
+        }, dispatchNative: { source, command, _, _ in
+            precondition(source == .music)
+            queue.withLock { player in
+                player.commands.append(command)
+                switch command {
+                case "toggle": player.playing.toggle()
+                case "next": player.track += 1
+                case "previous": player.track -= 1
+                default: preconditionFailure("Unexpected command")
+                }
+            }
+            return ["status": "ok"]
+        })
+        let player = StandbyModel(playerRouter: transport)
+        player.automaticLyrics = false; player.automaticArtwork = false
+        player.notchPlayerPreference = .music
+        let ipc = WidgetSnapshotStore.memory(WidgetMemory(group: "group.oruvi." + UUID().uuidString.prefix(15))!)
+        let controls = NativeWidgetController(model: player, resolveStore: { ipc })
+        defer { controls.stop(); player.shutdown() }
+        controls.startForVerification {}
+        func press(_ command: String, from card: WidgetSnapshot) async {
+            await controls.perform(command: command, session: card.session, trackID: card.trackID,
+                                   sourceID: card.sourceID, preference: card.preference)
+            try? await Task.sleep(for: .milliseconds(360))
+        }
+        await press("refresh", from: WidgetSnapshot())
+        check(ipc.read()?.canControl == true && queue.withLock { $0.commands.isEmpty }, "Connect without altering playback")
+        let initial = ipc.read()!
+        await press("toggle", from: initial)
+        check(ipc.read()?.playing == false, "Pause publishes the confirmed paused state")
+        await press("toggle", from: ipc.read()!)
+        check(ipc.read()?.playing == true, "Resume restores playback")
+        await press("next", from: ipc.read()!)
+        check(ipc.read()?.trackID == "id-2", "Next publishes the second track")
+        await press("next", from: initial)
+        check(ipc.read()?.trackID == "id-2" && queue.withLock { $0.commands.count == 3 }, "Reject stale widget action")
+        await press("previous", from: ipc.read()!)
+        check(ipc.read()?.trackID == "id-1" && queue.withLock { $0.commands == ["toggle", "toggle", "next", "previous"] },
+              "Previous restores the first recording, one command per current action")
+        controls.stop()
+        check(ipc.load() == .missing, "Closing the controller releases the community memory object")
+
         let lockedModel = StandbyModel()
         defer { lockedModel.shutdown() }
         lockedModel.setNativeWidgetPresence(true)

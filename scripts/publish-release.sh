@@ -77,7 +77,7 @@ CHANGES="$(awk -v version="$VERSION" '$1 == "##" { if (found) exit; found = ($2 
   fi
   printf '### Widget nativo de macOS\n\n'
   printf 'Abre Oruvi desde Aplicaciones. Haz clic secundario en el escritorio y elige **Editar widgets → Oruvi → Música y Standby**. Elige el tamaño pequeño, mediano o grande.\n\n'
-  printf 'Si el widget sigue vacío, abre **Ajustes → Widgets → Actualizar**. Si macOS te pide acceso a los datos compartidos, revisa el permiso para Oruvi.\n\n'
+  printf 'Si ya tienes el widget, déjalo en su sitio. Si sigue vacío después de actualizar, abre **Ajustes → Widgets**, pulsa **Actualizar** y comprueba la hora de la última lectura.\n\n'
   printf 'Versión %s · compilación %s.\n' "$VERSION" "$BUILD"
 } > "$WORK/NOTES.md"
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1 — Recuperación del widget de escritorio
+
+- La edición comunitaria comparte la canción y la portada con el widget en memoria. Así puede funcionar cuando macOS deniega el acceso a la carpeta compartida.
+- Al actualizar, Oruvi detecta si quedó activa la extensión anterior y solicita una nueva lectura sin quitar el widget del escritorio.
+- **Ajustes → Widgets** muestra la última lectura confirmada por la extensión. **Actualizar** revisa la conexión sin pausar la música.
+
 ## 0.16.0 — Portadas, letras y widgets al cambiar de canción
 
 - La portada y el fondo se conservan hasta que llega la siguiente imagen. Ambos cambian juntos, sin la carátula de nota musical ni los colores inventados. Si falta la imagen, el reproductor se adapta al espacio disponible.

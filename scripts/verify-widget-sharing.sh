@@ -1,13 +1,16 @@
 #!/bin/bash
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-false}" == true ]] || { echo 'Cross-process check runs only on GitHub CI.'; exit 1; }
-WORK="$(mktemp -d)"; export WORK
+ROOT="${TMPDIR:-/tmp}/.tmp/codex"
+mkdir -p "$ROOT"
+WORK="$(mktemp -d "$ROOT/widget-ipc.XXXXXX")"; export WORK
 trap 'rm -rf -- "$WORK"' EXIT
-xcrun swiftc -O -warnings-as-errors -swift-version 5 -parse-as-library Sources/WidgetShared/WidgetSnapshot.swift scripts/verify-widget-store-process.swift -o "$WORK/Probe"
+xcrun swiftc -O -warnings-as-errors -swift-version 5 -parse-as-library \
+    -import-objc-header Sources/WidgetShared/WidgetMemory.h Sources/WidgetShared/WidgetMemory.swift \
+    Sources/WidgetShared/WidgetSnapshot.swift scripts/verify-widget-store-process.swift -o "$WORK/Probe"
 python3 - <<'PY'
 import os, pathlib, plistlib, shutil, subprocess, uuid
 root = pathlib.Path(os.environ['WORK'])
-group = 'group.com.kaizentrick.Oruvi.CI' + uuid.uuid4().hex
+group = 'group.oruvi.' + uuid.uuid4().hex[:15]
 apps = {}
 for name in ['Host', 'Reader']:
     app = root/(name+'.app'); (app/'Contents/MacOS').mkdir(parents=True)
@@ -24,5 +27,6 @@ try:
     subprocess.run([apps['Reader'],'read'],check=True,timeout=15)
 finally:
     subprocess.run([apps['Host'],'clear'],check=True,timeout=15)
-print('Cross-process serialization validated; CI security policy is not a substitute for user-device App Group authorization.')
+subprocess.run([apps['Reader'],'empty'],check=True,timeout=15)
+print('PASS: community IPC in a sandboxed reader, including cleanup.')
 PY

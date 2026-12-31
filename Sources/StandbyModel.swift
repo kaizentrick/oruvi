@@ -820,7 +820,10 @@ final class StandbyModel {
     /// the App Intent's automatic timeline reload. Never change either selector.
     func controlFromNativeWidget(_ command: String, expectedTrackID: String,
                                  sourceID: String, preference: String) async -> String {
-        guard ["previous", "toggle", "next"].contains(command), !LumaEnvironment.isTesting,
+        #if LUMA_QA
+        guard allowsPlaybackReads else { return "Conecta los controles en Oruvi." }
+        #endif
+        guard ["previous", "toggle", "next"].contains(command),
               connected, !demoMode, !sessionSuspended else { return "Conecta los controles en Oruvi." }
         guard !isResynchronizing, expectedTrackID == track.id, sourceID == activePlayer.rawValue,
               preference == effectivePlayerPreference.rawValue else {

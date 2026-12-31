@@ -8,7 +8,7 @@ Desde 0.10.0 no existe la tarjeta AppKit de 0.9.0/0.9.1. Se retiraron Mostrar, M
 
 El widget se actualiza automáticamente. Si necesitas restablecer la conexión, abre **Oruvi → Ajustes → Widgets → Actualizar**.
 
-Si macOS pide acceso a datos compartidos, autoriza Oruvi. Ausencia de archivo, caducidad, corrupción y acceso denegado se presentan como estados distintos, no como el mismo mensaje de app cerrada. Ajustes muestra la fecha de la última escritura leída de vuelta correctamente por la app; esto no certifica por sí solo que macOS ya haya mostrado esa instantánea en pantalla.
+A partir de la 0.16.1, Ajustes muestra la hora de la última publicación que la extensión confirmó haber leído. WidgetKit decide cuándo presenta esa lectura en el escritorio. Al estrenar una compilación o pulsar Actualizar, Oruvi comprueba si quedó en memoria un ejecutable anterior de su propia extensión. Solo solicita la salida de esa instancia si verifica el cambio de archivo y la ruta de Oruvi o de la sustitución de Sparkle. Si falta la confirmación, pide una recarga adicional una sola vez.
 
 ## Arquitectura
 
@@ -32,9 +32,9 @@ Los controles esperan una lectura real y una escritura atómica antes de termina
 
 ## Datos compartidos y privacidad
 
-App Group: `group.com.kaizentrick.Oruvi`, declarado en entitlements y plists de ambos targets. Se accede por `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`, sin construir rutas a otros contenedores ni usar excepciones de sandbox.
+La edición comunitaria usa [memoria compartida POSIX del App Group](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups) con permisos de propietario `0600`. El nombre incluye el grupo y un sufijo de usuario. Cada publicación crea una región nueva y marca la longitud como disponible al terminar la copia. El lector comprueba propietario, permisos, tamaño y contenido. Las compilaciones firmadas con un equipo de Apple mantienen el archivo atómico en la caché de su [contenedor autorizado](https://developer.apple.com/documentation/xcode/accessing-app-group-containers).
 
-Una única instantánea JSON contiene los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y 256 KiB, y su paleta. Al detener la reproducción, puedes conservar la última portada de Apple Music o Spotify y su paleta desde Ajustes → Widgets. El widget informa que no hay reproducción y oculta el transporte. El archivo tiene un límite de 512 KiB, escritura atómica, permisos privados, exclusión de copias de seguridad y caducidad de una hora. Se mantiene con Oruvi abierta aunque la enumeración de widgets esté vacía. La desconexión descarta la portada retenida, el reposo oculta el contenido y cerrar Oruvi elimina el archivo.
+Una única instantánea JSON contiene los metadatos actuales, una miniatura JPEG de hasta 384 píxeles y 256 KiB, y su paleta. Al detener la reproducción, puedes conservar la última portada de Apple Music o Spotify desde Ajustes → Widgets. La instantánea tiene un límite de 512 KiB y caduca en una hora. La desconexión descarta la portada retenida, el reposo oculta el contenido y el cierre normal de Oruvi elimina la instantánea.
 
 WidgetKit conserva representaciones bajo control de macOS. Oruvi no promete borrado o sustitución instantáneos de todas las representaciones ya archivadas por el sistema.
 
@@ -50,7 +50,7 @@ Sparkle usa Ed25519 para verificar el feed y el instalador. macOS controla por s
 
 Se conservan las pruebas de reproducción, preferencias, notch, letras y seguridad. La cobertura nueva comprueba el controlador asíncrono real: observación del modelo → miniatura → archivo atómico → solicitud de recarga. Se prueban bootstrap antes de enumeración, respuestas cero tardías, múltiples widgets, señales repetidas sin recargas infinitas, portada tardía, cambio de canción, pausa, reposo, desconexión y cierre.
 
-Un ensayo separado compila el mismo serializador y resolutor del contenedor usado en producción dentro de dos bundles firmados. Un proceso escribe datos sintéticos y otro, sandboxed, verifica que puede leer el mismo título, bytes de imagen e identidad de transporte. Usa un grupo de CI aislado, no música del usuario.
+Un ensayo separado usa dos paquetes con firma ad hoc y un grupo de prueba aislado. Un proceso publica datos sintéticos. El segundo se ejecuta en el sandbox, verifica el título, la portada de tamaño máximo y los controles, y comprueba que la publicación desaparece tras la limpieza.
 
 Se verifican los bundles reales, versión común, arquitectura, entitlements, metadata del App Intent, firmas y copia dentro del DMG. LaunchServices/PlugInKit comprueban el registro temporal de la extensión en el runner; no se invocan en la Mac del usuario ni durante el inicio normal de la app.
 

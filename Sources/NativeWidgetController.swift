@@ -42,11 +42,11 @@ private final class WidgetPublicationStorage: @unchecked Sendable {
         return lock.withLock {
             guard !self.closed else { return .storageFailure }
             guard isCurrent() else { return nil }
-            guard target.directory != nil else {
+            guard target != .unavailable else {
                 needsResolution = true
                 return .containerUnavailable
             }
-            if let store, store.directory != target.directory { store.clear() }
+            if let store, store != target { store.clear() }
             store = target
             do {
                 try target.write(snapshot)
@@ -96,12 +96,15 @@ final class NativeWidgetController {
     }
     private(set) var installedCount = 0
     private(set) var lastPublishedAt: Date?
+    private(set) var lastReceivedPublication: Date?
+    var deliveryConfirmed: Bool { sharingVerified && lastReceivedPublication == lastPublishedAt }
     private(set) var storageError = ""
     private var configurationStatus = "Comprobando widgets de macOS…"
     var sharingVerified: Bool { lastPublishedAt != nil && storageError.isEmpty }
     var status: String {
         if !storageError.isEmpty { return storageError }
         if !sharingVerified { return "Comprobando los datos compartidos de Oruvi…" }
+        if installedCount > 0 && !deliveryConfirmed { return "Esperando confirmación del widget…" }
         return configurationStatus
     }
     var connectionSummary: String {
@@ -116,6 +119,7 @@ final class NativeWidgetController {
     @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     @ObservationIgnored private var publishing: Task<Void, Never>?
     @ObservationIgnored private var reloading: Task<Void, Never>?
+    @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored private var maintenance: Timer?
     @ObservationIgnored private var policy = WidgetPublicationPolicy()
     @ObservationIgnored private var presence = WidgetPresencePolicy()
@@ -156,6 +160,17 @@ final class NativeWidgetController {
             guard let self, Date().timeIntervalSince(self.lastDistributedDemand) >= 2 else { return }
             self.lastDistributedDemand = Date()
             self.receiveDemand()
+        }
+        let center = DistributedNotificationCenter.default()
+        let receipt = center.addObserver(forName: Notification.Name(OruviWidgetIdentity.received), object: nil, queue: .main) { [weak self] note in
+            guard let token = note.object as? String else { return }
+            MainActor.assumeIsolated { self?.confirmDelivery(token) }
+        }
+        observers.append((center, receipt))
+        let defaults = LumaEnvironment.preferences
+        if defaults.string(forKey: "widgetExtensionBuild") != OruviRelease.build {
+            defaults.set(OruviRelease.build, forKey: "widgetExtensionBuild")
+            recoverAfterReplacement()
         }
         // Bootstrap BEFORE the asynchronous enumeration. A zero/error response
         // must never erase a valid song and leave the widget permanently empty.
@@ -233,10 +248,28 @@ final class NativeWidgetController {
         }
     }
     func refreshNow() {
+        recoverAfterReplacement()
         refreshConfigurations(force: true)
         Task { [weak self] in
             guard let self else { return }
             await self.perform(command: "refresh", session: "", trackID: "", sourceID: "", preference: "", reload: true)
+        }
+    }
+    func confirmDelivery(_ token: String) {
+        guard started, !stopped, let lastPublishedAt,
+              token == OruviWidgetIdentity.receipt(for: lastPublishedAt) else { return }
+        lastReceivedPublication = lastPublishedAt
+    }
+    private func recoverAfterReplacement() {
+        guard !LumaEnvironment.isTesting, started, !stopped else { return }
+        recovery?.cancel()
+        recovery = Task { [weak self] in
+            await Task.detached(priority: .utility) { WidgetExtensionRecovery.retireSupersededExtension() }.value
+            // One extra reload if WidgetKit missed the first request during replacement.
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, !self.stopped, self.installedCount > 0,
+                  self.sharingVerified, !self.deliveryConfirmed, self.reloading == nil else { return }
+            self.requestReload()
         }
     }
     private func requestPublication(force: Bool = false) {
@@ -397,7 +430,10 @@ final class NativeWidgetController {
         }
     }
     func perform(command: String, session: String, trackID: String, sourceID: String, preference: String, reload: Bool = false) async {
-        guard !LumaEnvironment.isTesting, ["refresh", "previous", "toggle", "next"].contains(command) else { return }
+        #if LUMA_QA
+        guard !LumaEnvironment.isTesting || verificationReload != nil else { return }
+        #endif
+        guard ["refresh", "previous", "toggle", "next"].contains(command) else { return }
         for _ in 0..<40 where !started { try? await Task.sleep(nanoseconds: 50_000_000) }
         guard started, !stopped, !model.sessionSuspended, !performing else { return }
         performing = true
@@ -423,7 +459,8 @@ final class NativeWidgetController {
         guard !stopped else { return }
         stopped = true; serial += 1
         maintenance?.invalidate(); maintenance = nil
-        publishing?.cancel(); reloading?.cancel(); publishing = nil; reloading = nil
+        publishing?.cancel(); reloading?.cancel(); recovery?.cancel()
+        publishing = nil; reloading = nil; recovery = nil
         for (center, token) in observers { center.removeObserver(token) }; observers.removeAll()
         storage.close()
         #if LUMA_QA

@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include "WidgetShared/WidgetMemory.h"
 NS_ASSUME_NONNULL_BEGIN
 /// Snapshot, commands and reset share one serial playback queue. Never start audio implicitly.
 NSDictionary<NSString *, id> *LumaReadMusicSnapshot(void);
